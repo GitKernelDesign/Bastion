@@ -143,7 +143,7 @@
 Pare-feu                                        ← écran courant
 ├─ Barre supérieure (54)   ● Local (assistant root) ›     Auto  ⟳  ⋮
 ├─ Barre latérale (224)    identité · Administration · Suivi · Paramètres
-│                          pied : v0.3.0 · ● ● · Local (assistant root)
+│                          pied : v0.3.1 · ● ● · Local (assistant root)
 ├─ En-tête (fixe)          Pare-feu
 │                          État du pare-feu UFW, politiques et règles en vigueur.
 ├─ Contenu (défile)
@@ -365,7 +365,7 @@ Paramètres
 │  ├─ Intervalle    [——●————————] 5.0 s              (toujours actif)
 │  └─ Raccourcis clavier : Ctrl+1…6 · Ctrl+R · Ctrl+N
 ├─ Carte « Données et sécurité »   chemin (mono) · [Ouvrir] [Oublier]
-└─ Carte « À propos »              ⬢ Bastion v0.3.0 · GPL-3.0
+└─ Carte « À propos »              ⬢ Bastion v0.3.1 · GPL-3.0
 ```
 
 - **Apparence** : langue (nom natif, sélectionnable au clavier), thème

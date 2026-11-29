@@ -8,8 +8,21 @@ use crate::theme::Palette;
 use bastion_core::op::{Op, ServiceAction};
 use egui::{Align, Color32, Layout, RichText};
 
+/// Ce que le rendu d'une modale apprend à l'appelant.
+struct ModalView {
+    /// Vrai si l'utilisateur a cliqué dans le fond (fermeture demandée).
+    backdrop_clicked: bool,
+    /// Rectangle réellement occupé (largeur bornée à la fenêtre).
+    rect: egui::Rect,
+}
+
 /// Rend une modale centrée (fond assombri, clic extérieur = annulation).
-/// Retourne vrai si l'utilisateur a cliqué dans le fond.
+///
+/// La largeur demandée est bornée à l'écran : les monospace longs ne doivent
+/// jamais pousser la modale hors de la fenêtre. Les rangées d'actions du corps
+/// doivent, elles, passer par `ui.horizontal` (voir la modale de clé d'hôte) :
+/// une rangée horizontale centrée posée seule dans le flux vertical réclame
+/// toute la hauteur libre et fait grandir la modale à chaque image.
 fn show_modal(
     ctx: &egui::Context,
     p: &Palette,
@@ -17,9 +30,7 @@ fn show_modal(
     title: &str,
     min_width: f32,
     body: impl FnOnce(&mut egui::Ui),
-) -> bool {
-    // La largeur demandée est bornée à l'écran : les monospace longs ne
-    // doivent jamais pousser la modale hors de la fenêtre.
+) -> ModalView {
     let max = (ctx.input(|i| i.viewport_rect().width()) - 48.0).max(280.0);
     let width = min_width.min(max);
     let resp = egui::Modal::new(egui::Id::unique(id))
@@ -31,17 +42,22 @@ fn show_modal(
             components::modal_title(ui, p, title);
             body(ui);
         });
-    resp.backdrop_response.clicked()
+    ModalView {
+        backdrop_clicked: resp.backdrop_response.clicked(),
+        rect: resp.response.rect,
+    }
 }
 
-pub fn render(app: &mut GuiApp, ctx: &egui::Context, p: &Palette, modal: Modal) {
+/// Retourne le rectangle occupé par la modale (largeur bornée à la fenêtre),
+/// ou [`egui::Rect::NOTHING`] si rien n'a été dessiné.
+pub fn render(app: &mut GuiApp, ctx: &egui::Context, p: &Palette, modal: Modal) -> egui::Rect {
     match modal {
         Modal::Confirm(data) => {
             let mut close = false;
             let title = data.title.clone();
             let body = data.body.clone();
             let confirm_label = data.confirm_label.clone();
-            let backdrop = show_modal(ctx, p, "confirm", &title, 440.0, |ui| {
+            let view = show_modal(ctx, p, "confirm", &title, 440.0, |ui| {
                 ui.label(RichText::new(body).size(crate::theme::text::BODY));
                 ui.add_space(18.0);
                 ui.horizontal(|ui| {
@@ -56,15 +72,16 @@ pub fn render(app: &mut GuiApp, ctx: &egui::Context, p: &Palette, modal: Modal) 
                     });
                 });
             });
-            if !close && !backdrop {
+            if !close && !view.backdrop_clicked {
                 app.modal = Some(Modal::Confirm(data));
             }
+            view.rect
         }
 
         Modal::ResetFw { mut typed } => {
             let mut close = false;
             let t = app.tr;
-            let backdrop = show_modal(ctx, p, "reset-fw", t.reset_title, 460.0, |ui| {
+            let view = show_modal(ctx, p, "reset-fw", t.reset_title, 460.0, |ui| {
                 ui.label(t.reset_body);
                 ui.add_space(10.0);
                 ui.label(
@@ -99,15 +116,16 @@ pub fn render(app: &mut GuiApp, ctx: &egui::Context, p: &Palette, modal: Modal) 
                     });
                 });
             });
-            if !close && !backdrop {
+            if !close && !view.backdrop_clicked {
                 app.modal = Some(Modal::ResetFw { typed });
             }
+            view.rect
         }
 
         Modal::Report(text) => {
             let mut close = false;
             let t = app.tr;
-            let backdrop = show_modal(
+            let view = show_modal(
                 ctx,
                 p,
                 "report",
@@ -140,15 +158,16 @@ pub fn render(app: &mut GuiApp, ctx: &egui::Context, p: &Palette, modal: Modal) 
                     });
                 },
             );
-            if !close && !backdrop {
+            if !close && !view.backdrop_clicked {
                 app.modal = Some(Modal::Report(text));
             }
+            view.rect
         }
 
         Modal::Logs { title, text } => {
             let mut close = false;
             let t = app.tr;
-            let backdrop = show_modal(ctx, p, "sys-logs", &title, 760.0, |ui| {
+            let view = show_modal(ctx, p, "sys-logs", &title, 760.0, |ui| {
                 egui::ScrollArea::both()
                     .max_height(440.0)
                     .min_scrolled_height(440.0)
@@ -174,9 +193,10 @@ pub fn render(app: &mut GuiApp, ctx: &egui::Context, p: &Palette, modal: Modal) 
                     });
                 });
             });
-            if !close && !backdrop {
+            if !close && !view.backdrop_clicked {
                 app.modal = Some(Modal::Logs { title, text });
             }
+            view.rect
         }
 
         Modal::HostKey(HostKeyCtx { host, fingerprint, old, params }) => {
@@ -184,11 +204,11 @@ pub fn render(app: &mut GuiApp, ctx: &egui::Context, p: &Palette, modal: Modal) 
             if fingerprint.is_empty() {
                 // En attente du résultat de connexion.
                 app.modal = Some(Modal::HostKey(HostKeyCtx { host, fingerprint, old, params }));
-                return;
+                return egui::Rect::NOTHING;
             }
             let mut close = false;
             let title = if old.is_some() { t.hk_changed_title } else { t.hk_unknown_title };
-            let backdrop = show_modal(ctx, p, "hostkey", title, 540.0, |ui| {
+            let view = show_modal(ctx, p, "hostkey", title, 540.0, |ui| {
                 if let Some(old_fp) = &old {
                     ui.colored_label(p.danger, t.hk_mitm_warning);
                     ui.add_space(8.0);
@@ -205,25 +225,30 @@ pub fn render(app: &mut GuiApp, ctx: &egui::Context, p: &Palette, modal: Modal) 
                     components::hint(ui, p, t.hk_verify_hint);
                 }
                 ui.add_space(14.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if components::primary_button(ui, p, t.hk_trust_btn).clicked() {
-                        app.cfg.remember_host(&host, params.port, &fingerprint);
-                        let mut p2 = params.clone();
-                        p2.expected_fingerprint = Some(fingerprint.clone());
-                        app.phase = ConnPhase::Connecting;
-                        app.worker.send(crate::worker::Job::ConnectSsh { params: p2 });
-                        close = true;
-                    }
-                });
+                // Rangée d'actions dans un `horizontal` : la hauteur de la
+                // rangée reste celle des boutons. Un `with_layout` seul, posé
+                // dans le flux vertical, réclamerait toute la hauteur libre et
+                // ferait grandir la modale à chaque image.
                 ui.horizontal(|ui| {
                     if components::ghost_button(ui, p, t.cancel_btn).clicked() {
                         close = true;
                     }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if components::primary_button(ui, p, t.hk_trust_btn).clicked() {
+                            app.cfg.remember_host(&host, params.port, &fingerprint);
+                            let mut p2 = params.clone();
+                            p2.expected_fingerprint = Some(fingerprint.clone());
+                            app.phase = ConnPhase::Connecting;
+                            app.worker.send(crate::worker::Job::ConnectSsh { params: p2 });
+                            close = true;
+                        }
+                    });
                 });
             });
-            if !close && !backdrop {
+            if !close && !view.backdrop_clicked {
                 app.modal = Some(Modal::HostKey(HostKeyCtx { host, fingerprint, old, params }));
             }
+            view.rect
         }
     }
 }
@@ -261,5 +286,86 @@ fn apply_confirm(app: &mut GuiApp, kind: &ConfirmKind) {
                 action: ServiceAction::Stop,
             },
         ),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{HostKeyCtx, Modal};
+    use crate::config::{AppConfig, ThemeKind};
+    use crate::worker::WorkerHandle;
+    use bastion_core::ssh::{SshAuth, SshParams};
+    use egui::Vec2;
+
+    fn hostkey_modal() -> Modal {
+        let params = SshParams {
+            host: "vps.exemple.org".into(),
+            port: 22,
+            user: "admin".into(),
+            auth: SshAuth::Password("secret".into()),
+            expected_fingerprint: None,
+            use_sudo: true,
+            sudo_password: None,
+        };
+        Modal::HostKey(HostKeyCtx {
+            host: params.host.clone(),
+            fingerprint: "SHA256:Zx9Q2mK4pLw8Tn3vB6cYd1sFgH0jRlE7uA5oPxNiMk".into(),
+            old: None,
+            params,
+        })
+    }
+
+    /// La modale de clé d'hôte doit tenir dans la fenêtre et garder la même
+    /// taille d'une image à l'autre. Sa rangée d'actions, posée directement
+    /// dans le flux vertical, réclamait toute la hauteur libre : la modale
+    /// grandissait alors de ~40 px par image jusqu'à remplir l'écran.
+    #[test]
+    fn modale_cle_hote_tient_dans_la_fenetre() {
+        for (w, h) in [(1130.0, 898.0), (620.0, 900.0), (480.0, 360.0)] {
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx);
+            let p = Palette::new(ThemeKind::Light);
+            let mut app = GuiApp::build(&ctx, AppConfig::default(), WorkerHandle::inert());
+            let mut rects: Vec<egui::Rect> = Vec::new();
+            for i in 0..6 {
+                ctx.begin_pass(egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(w, h),
+                    )),
+                    time: Some(i as f64 * 0.25),
+                    ..Default::default()
+                });
+                let modal = hostkey_modal();
+                let rect = render(&mut app, &ctx, &p, modal);
+                let mut output = ctx.end_pass();
+                output.textures_delta.clear();
+                rects.push(rect);
+            }
+
+            // Les deux premières images servent à egui de passe de
+            // dimensionnement (la zone apparaît avec une taille estimée).
+            let stable = &rects[2..];
+            let first = stable[0].size();
+            for r in stable {
+                assert!(
+                    (r.height() - first.y).abs() < 0.5 && (r.width() - first.x).abs() < 0.5,
+                    "taille de modale instable en {w}×{h} : {first:?} puis {:?}",
+                    r.size()
+                );
+            }
+            let r = *stable.last().unwrap();
+            assert!(
+                r.top() >= 0.0 && r.bottom() <= h && r.left() >= 0.0 && r.right() <= w,
+                "modale hors fenêtre en {w}×{h} : {r:?}"
+            );
+            assert!(
+                r.height() < h - 60.0,
+                "modale trop haute en {w}×{h} : {:?} pour une fenêtre de {h} px",
+                r.size()
+            );
+        }
     }
 }

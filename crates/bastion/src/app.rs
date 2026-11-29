@@ -923,7 +923,7 @@ impl GuiApp {
         crate::ui::render(self, ui, &p);
 
         if let Some(modal) = self.modal.take() {
-            crate::modal::render(self, &ctx, &p, modal);
+            let _rect = crate::modal::render(self, &ctx, &p, modal);
         }
         let compact = crate::components::is_compact(ctx.input(|i| i.viewport_rect().width()));
         let actions = self

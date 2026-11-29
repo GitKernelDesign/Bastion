@@ -93,8 +93,8 @@ L'ergonomie complète (personas, parcours, système de design, décisions refus�
 
 ```bash
 # Rendre exécutable puis lancer :
-chmod +x Bastion-0.3.0-x86_64.AppImage
-./Bastion-0.3.0-x86_64.AppImage
+chmod +x Bastion-0.3.1-x86_64.AppImage
+./Bastion-0.3.1-x86_64.AppImage
 ```
 
 - **Cet ordinateur** → *Se connecter* → saisissez votre mot de passe une fois (agent polkit de votre bureau) ;
@@ -102,7 +102,7 @@ chmod +x Bastion-0.3.0-x86_64.AppImage
 
 La langue se choisit dans **Paramètres → Apparence → Langue** (FR / EN / ES / DE / PT / IT / UK / RU) ; la détection initiale suit `LANG`/`LC_MESSAGES`. Le thème suit le système par défaut, ou se fixe en clair/sombre.
 
-> **GLIBC** — l'AppImage **n'exige que glibc ≥ 2.39** (vérifié à chaque empaquetage) : il fonctionne sur Debian 13 (glibc 2.41), Ubuntu 24.04 (2.39) et au-delà. L'AppImage 0.3.0 est compilé sur Debian forky/sid (glibc 2.43) : les quelques symboles `*f` que cette version re-versionne sont fournis localement par `crates/bastion/src/glibc_compat.rs`, sinon le binaire réclamerait `GLIBC_2.43` et échouerait sur Debian 13 avec `version 'GLIBC_2.43' not found`. `packaging/build.sh` refuse désormais un binaire qui dépasserait la cible `TARGET_GLIBC` (2.41 par défaut, surchargeable : `TARGET_GLIBC=2.39 ./packaging/build.sh`) ; compiler sur la distribution cible la plus ancienne reste la meilleure garantie.
+> **GLIBC** — l'AppImage **n'exige que glibc ≥ 2.39** (vérifié à chaque empaquetage) : il fonctionne sur Debian 13 (glibc 2.41), Ubuntu 24.04 (2.39) et au-delà. L'AppImage 0.3.1 est compilé sur Debian forky/sid (glibc 2.43) : les quelques symboles `*f` que cette version re-versionne sont fournis localement par `crates/bastion/src/glibc_compat.rs`, sinon le binaire réclamerait `GLIBC_2.43` et échouerait sur Debian 13 avec `version 'GLIBC_2.43' not found`. `packaging/build.sh` refuse désormais un binaire qui dépasserait la cible `TARGET_GLIBC` (2.41 par défaut, surchargeable : `TARGET_GLIBC=2.39 ./packaging/build.sh`) ; compiler sur la distribution cible la plus ancienne reste la meilleure garantie.
 
 ## Compilation depuis les sources
 
