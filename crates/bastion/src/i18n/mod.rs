@@ -9,11 +9,14 @@ mod en;
 mod es;
 mod fr;
 mod it;
+mod maint;
 mod pt;
 mod ru;
 mod uk;
 
-use bastion_core::model::{Direction, LogLevel, Policy, RuleAction, RuleDir};
+use bastion_core::install::Service;
+use bastion_core::model::{Direction, LogLevel, RuleAction, RuleDir};
+pub use maint::MaintTr;
 use bastion_core::CoreError;
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +89,20 @@ impl Lang {
         ]
     }
 
+}
+
+/// Chaînes de l'écran Entretien, dans la langue courante.
+pub fn maint(lang: Lang) -> &'static MaintTr {
+    match lang {
+        Lang::Fr => &maint::FR,
+        Lang::En => &maint::EN,
+        Lang::Es => &maint::ES,
+        Lang::De => &maint::DE,
+        Lang::Pt => &maint::PT,
+        Lang::It => &maint::IT,
+        Lang::Uk => &maint::UK,
+        Lang::Ru => &maint::RU,
+    }
 }
 
 pub fn tr(lang: Lang) -> &'static Tr {
@@ -325,9 +342,7 @@ pub struct Tr {
     pub col_banned: &'static str,
     pub col_failed: &'static str,
     pub all_ips_btn: &'static str,
-    pub all_ips_tooltip: &'static str,
     pub service_log_btn: &'static str,
-    pub service_log_tooltip: &'static str,
     pub jails_empty: &'static str,
     pub jails_empty_hint: &'static str,
     pub jail_title_t: &'static str, // {jail}
@@ -381,7 +396,6 @@ pub struct Tr {
     // ── Ajouts v0.3 (coquille, bandeaux, tableaux)
     pub nav_section_admin: &'static str,
     pub nav_section_follow: &'static str,
-    pub more_actions: &'static str,
     pub go_connect: &'static str,
     pub ssh_options: &'static str,
     pub fw_off_title: &'static str,
@@ -390,7 +404,6 @@ pub struct Tr {
     pub fw_stat_rules: &'static str,
     pub fw_stat_allow: &'static str,
     pub fw_stat_block: &'static str,
-    pub fw_stat_logging: &'static str,
     pub fw_technical: &'static str,
     pub fw_no_match: &'static str,
     pub fw_no_match_hint: &'static str,
@@ -461,6 +474,38 @@ pub struct Tr {
     pub hint_root_required: &'static str,
     pub hint_sudo_password: &'static str,
     pub hint_tool_missing: &'static str,
+
+    // ── Politique Fail2Ban recommandée
+    pub f2b_policy_title: &'static str,
+    pub f2b_policy_body: &'static str,
+    pub f2b_policy_rule_retry: &'static str,
+    pub f2b_policy_rule_ban: &'static str,
+    pub f2b_policy_rule_scope: &'static str,
+    pub f2b_policy_state_ok: &'static str,
+    pub f2b_policy_state_default: &'static str,
+    pub f2b_policy_state_unknown: &'static str,
+    pub f2b_policy_effective_t: &'static str, // {ban}, {find}, {retry}
+    pub f2b_policy_retry_t: &'static str,     // {n}
+    pub f2b_policy_apply_btn: &'static str,
+    pub f2b_policy_confirm_title: &'static str,
+    pub f2b_policy_confirm_body_t: &'static str, // {path}
+    pub f2b_policy_local_only: &'static str,
+    pub f2b_policy_done: &'static str,
+    pub f2b_policy_failed_t: &'static str, // {detail}
+
+    // ── Installation d'un service absent (UFW, Fail2Ban, ClamAV)
+    pub svc_install_btn: &'static str,
+    pub svc_missing_title_t: &'static str, // {service}
+    pub svc_missing_body: &'static str,
+    pub svc_install_running_t: &'static str, // {service}
+    pub svc_install_done_t: &'static str,    // {service}
+    pub svc_install_failed_t: &'static str,  // {detail}
+    pub svc_confirm_title_t: &'static str,   // {service}
+    pub svc_confirm_body_t: &'static str,    // {pkgs}
+    pub svc_note_ufw_t: &'static str,        // {port}
+    pub svc_note_f2b: &'static str,
+    pub svc_note_clam: &'static str,
+    pub svc_root_hint: &'static str,
 
     // ── Erreurs du formulaire de règle
     pub ferr_invalid_port: &'static str,
@@ -536,6 +581,64 @@ impl Tr {
 
     pub fn jail_title(&self, jail: &str) -> String {
         rep(self.jail_title_t, &[("{jail}", jail)])
+    }
+
+    /// Valeurs effectives de la politique, en clair (le nombre d'essais est
+    /// accordé une seule fois, dans la langue courante).
+    pub fn f2b_policy_effective(&self, ban: &str, find: &str, retry: u64) -> String {
+        let attempts = self.f2b_policy_retry(retry);
+        rep(
+            self.f2b_policy_effective_t,
+            &[("{ban}", ban), ("{find}", find), ("{retry}", &attempts)],
+        )
+    }
+
+    pub fn f2b_policy_retry(&self, n: u64) -> String {
+        rep(self.f2b_policy_retry_t, &[("{n}", &n.to_string())])
+    }
+
+    pub fn f2b_policy_confirm_body(&self, path: &str) -> String {
+        rep(self.f2b_policy_confirm_body_t, &[("{path}", path)])
+    }
+
+    pub fn f2b_policy_failed(&self, detail: &str) -> String {
+        rep(self.f2b_policy_failed_t, &[("{detail}", detail)])
+    }
+
+    /// « UFW n'est pas installé », « Fail2Ban n'est pas installé »…
+    pub fn svc_missing_title(&self, service: &str) -> String {
+        rep(self.svc_missing_title_t, &[("{service}", service)])
+    }
+
+    pub fn svc_install_running(&self, service: &str) -> String {
+        rep(self.svc_install_running_t, &[("{service}", service)])
+    }
+
+    pub fn svc_install_done(&self, service: &str) -> String {
+        rep(self.svc_install_done_t, &[("{service}", service)])
+    }
+
+    pub fn svc_install_failed(&self, detail: &str) -> String {
+        rep(self.svc_install_failed_t, &[("{detail}", detail)])
+    }
+
+    pub fn svc_confirm_title(&self, service: &str) -> String {
+        rep(self.svc_confirm_title_t, &[("{service}", service)])
+    }
+
+    /// Corps de la confirmation : paquets installés, puis la suite des
+    /// opérations selon le service.
+    pub fn svc_confirm_body(&self, service: Service, packages: &str, ssh_port: u16) -> String {
+        let mut s = rep(self.svc_confirm_body_t, &[("{pkgs}", packages)]);
+        s.push_str("\n\n");
+        s.push_str(&match service {
+            Service::Ufw => rep(self.svc_note_ufw_t, &[("{port}", &ssh_port.to_string())]),
+            Service::Fail2ban => self.svc_note_f2b.to_string(),
+            Service::Clamav => self.svc_note_clam.to_string(),
+        });
+        s.push_str("\n\n");
+        s.push_str(self.svc_root_hint);
+        s
     }
 
     pub fn delete_rule_tooltip(&self, desc: &str) -> String {
@@ -614,14 +717,6 @@ impl Tr {
     }
 
     // ── Libellés des énumérations du modèle ──
-    pub fn policy(&self, p: Policy) -> &'static str {
-        match p {
-            Policy::Allow => self.policy_allow,
-            Policy::Deny => self.policy_deny,
-            Policy::Reject => self.policy_reject,
-        }
-    }
-
     pub fn action(&self, a: RuleAction) -> &'static str {
         match a {
             RuleAction::Allow => self.action_allow,

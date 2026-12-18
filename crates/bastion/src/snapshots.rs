@@ -13,6 +13,8 @@ use crate::config::AppConfig;
 use crate::i18n::Lang;
 use crate::theme::Palette;
 use crate::worker::WorkerHandle;
+use bastion_core::install::{Service, ToolStatus};
+use bastion_core::jail::PolicyValues;
 use bastion_core::model::*;
 use egui::{Color32, Pos2, Rect, TextureId, Vec2};
 use std::collections::HashMap;
@@ -41,13 +43,25 @@ fn cases() -> Vec<Case> {
         Case { name: "pare-feu-sombre", screen: Screen::Firewall, dark: true, size: wide, lang: Lang::Fr },
         Case { name: "fail2ban", screen: Screen::Fail2Ban, dark: false, size: compact, lang: Lang::Fr },
         Case { name: "fail2ban-large", screen: Screen::Fail2Ban, dark: true, size: wide, lang: Lang::Fr },
+        Case { name: "fail2ban-politique", screen: Screen::Fail2Ban, dark: false, size: tall, lang: Lang::Fr },
         Case { name: "antivirus", screen: Screen::Antivirus, dark: false, size: compact, lang: Lang::Fr },
         Case { name: "antivirus-analyse", screen: Screen::Antivirus, dark: false, size: tall, lang: Lang::Fr },
         Case { name: "journal", screen: Screen::Journal, dark: false, size: wide, lang: Lang::Fr },
+        Case { name: "entretien", screen: Screen::Maintenance, dark: false, size: compact, lang: Lang::Fr },
+        Case { name: "entretien-etroit", screen: Screen::Maintenance, dark: false, size: Vec2::new(360.0, 780.0), lang: Lang::Fr },
+        Case { name: "entretien-vide", screen: Screen::Maintenance, dark: false, size: compact, lang: Lang::Fr },
+        Case { name: "entretien-large", screen: Screen::Maintenance, dark: false, size: wide, lang: Lang::Fr },
+        Case { name: "entretien-sombre", screen: Screen::Maintenance, dark: true, size: tall, lang: Lang::Fr },
+        Case { name: "entretien-complet", screen: Screen::Maintenance, dark: false, size: Vec2::new(1180.0, 2500.0), lang: Lang::Fr },
+        Case { name: "entretien-sequence", screen: Screen::Maintenance, dark: false, size: tall, lang: Lang::Fr },
+        Case { name: "entretien-en", screen: Screen::Maintenance, dark: true, size: wide, lang: Lang::En },
         Case { name: "reglages", screen: Screen::Settings, dark: false, size: compact, lang: Lang::Fr },
         Case { name: "reglages-sombre", screen: Screen::Settings, dark: true, size: compact, lang: Lang::Fr },
         Case { name: "connexion-en", screen: Screen::Connect, dark: false, size: compact, lang: Lang::En },
         Case { name: "pare-feu-de", screen: Screen::Firewall, dark: false, size: compact, lang: Lang::De },
+        Case { name: "installation", screen: Screen::Firewall, dark: false, size: compact, lang: Lang::Fr },
+        Case { name: "installation-confirmation", screen: Screen::Firewall, dark: true, size: wide, lang: Lang::Fr },
+        Case { name: "installation-antivirus", screen: Screen::Antivirus, dark: false, size: compact, lang: Lang::Fr },
     ]
 }
 
@@ -70,7 +84,17 @@ fn captures() {
                 app.phase = ConnPhase::Disconnected;
                 app.conn_desc.clear();
             }
-            Screen::Fail2Ban => app.f2b.selected_jail = Some("sshd".into()),
+            Screen::Fail2Ban => {
+                app.f2b.selected_jail = Some("sshd".into());
+                if case.name == "fail2ban-politique" {
+                    // Réglages d'origine Debian : 10 min / 10 min / 5 essais.
+                    app.f2b.policy = Some(PolicyValues {
+                        bantime: Some(600),
+                        findtime: Some(600),
+                        maxretry: Some(5),
+                    });
+                }
+            }
             Screen::Antivirus => {
                 if case.name == "antivirus-analyse" {
                     // Analyse en cours depuis 42 s : roue rouge + compteur.
@@ -79,7 +103,89 @@ fn captures() {
                     app.pending.insert(999, Pending::ClamScan);
                 }
             }
+            Screen::Maintenance => {
+                if case.name == "entretien-vide" {
+                    // Aucune mesure encore : l'écran invite à diagnostiquer.
+                    app.maint.diag = None;
+                    app.maint.diag_at = None;
+                    app.maint.local = crate::maintenance_local::LocalSizes::default();
+                    app.maint.before = None;
+                    app.maint.after = None;
+                    app.maint.outcomes.clear();
+                } else if case.name == "entretien-sequence" {
+                    // Séquence en cours : deux étapes faites, la troisième
+                    // tourne depuis 12 s.
+                    app.maint.seq_total = 6;
+                    app.maint.outcomes = vec![
+                        crate::app::MaintOutcome {
+                            item: crate::app::MaintItem::Core(
+                                bastion_core::maintenance::MaintTask::AptCache,
+                            ),
+                            freed: Some(1_140_000_000),
+                            summary: "cache des paquets vidé".into(),
+                            errors: Vec::new(),
+                        },
+                        crate::app::MaintOutcome {
+                            item: crate::app::MaintItem::Core(
+                                bastion_core::maintenance::MaintTask::AptOrphans,
+                            ),
+                            freed: None,
+                            summary: "3 paquets retirés".into(),
+                            errors: Vec::new(),
+                        },
+                    ];
+                    app.maint.current = Some(crate::app::MaintItem::Core(
+                        bastion_core::maintenance::MaintTask::Journal,
+                    ));
+                    app.maint.started = Some(Instant::now() - Duration::from_secs(12));
+                    app.maint.queue = vec![
+                        crate::app::MaintItem::Core(
+                            bastion_core::maintenance::MaintTask::TempFiles,
+                        ),
+                        crate::app::MaintItem::Local(
+                            crate::maintenance_local::LocalTask::Trash,
+                        ),
+                        crate::app::MaintItem::Local(
+                            crate::maintenance_local::LocalTask::Caches,
+                        ),
+                    ]
+                    .into();
+                } else {
+                    app.maint.before = Some((diag_sample(false), local_sample(false)));
+                    app.maint.after = Some((diag_sample(true), local_sample(true)));
+                    // Le diagnostic courant est la mesure « après » : jauge et
+                    // total récupérable doivent concorder avec le tableau.
+                    app.maint.diag = Some(diag_sample(true));
+                    app.maint.local = local_sample(true);
+                    app.maint.outcomes = vec![crate::app::MaintOutcome {
+                        item: crate::app::MaintItem::Core(
+                            bastion_core::maintenance::MaintTask::AptCache,
+                        ),
+                        freed: Some(1_140_000_000),
+                        summary: "cache des paquets vidé".into(),
+                        errors: Vec::new(),
+                    }];
+                }
+            }
             _ => {}
+        }
+        // Service absent : bandeau d'installation (et sa confirmation).
+        if case.name.starts_with("installation") {
+            app.conn_desc = "SSH vps.exemple.org".into();
+            // Port non standard : la règle laissée ouverte doit le montrer.
+            app.ssh_port = 2222;
+            app.status_msg.clear();
+            match case.name {
+                "installation-antivirus" => app.tools.set(Service::Clamav, ToolStatus::Missing),
+                "installation-confirmation" => {
+                    app.tools.set(Service::Ufw, ToolStatus::Missing);
+                    app.install_request(Service::Ufw);
+                }
+                _ => app.tools.set(Service::Ufw, ToolStatus::Missing),
+            }
+            // Cible sans UFW : aucun état de pare-feu à afficher.
+            app.firewall.status = None;
+            app.firewall.rules.clear();
         }
         app.screen = case.screen;
         let (w, h) = (
@@ -93,8 +199,8 @@ fn captures() {
     }
 }
 
-/// Jeu de données réaliste pour les captures.
-fn sample_app(ctx: &egui::Context, lang: Lang, theme: crate::config::ThemeKind) -> GuiApp {
+/// Jeu de données réaliste pour les captures et les audits d'interface.
+pub(crate) fn sample_app(ctx: &egui::Context, lang: Lang, theme: crate::config::ThemeKind) -> GuiApp {
     let mut cfg = AppConfig::default();
     cfg.language = lang;
     cfg.theme = theme;
@@ -137,6 +243,11 @@ fn sample_app(ctx: &egui::Context, lang: Lang, theme: crate::config::ThemeKind) 
     app.firewall.profiles = vec!["Nginx Full".into(), "OpenSSH".into(), "CUPS".into()];
     app.firewall.rules_at = Some(now - Duration::from_secs(4));
 
+    app.maint.diag = Some(diag_sample(false));
+    app.maint.diag_at = Some(now - Duration::from_secs(12));
+    app.maint.local = local_sample(false);
+    app.maint.local_at = Some(now - Duration::from_secs(3));
+
     app.f2b.service = Some("active".into());
     app.f2b.service_at = Some(now - Duration::from_secs(4));
     app.f2b.global = Some(F2bGlobal {
@@ -144,6 +255,13 @@ fn sample_app(ctx: &egui::Context, lang: Lang, theme: crate::config::ThemeKind) 
         jails: vec!["sshd".into(), "nginx-http-auth".into(), "postfix-sasl".into()],
     });
     app.f2b.global_at = Some(now - Duration::from_secs(4));
+    // Politique recommandée en vigueur (1 h / 10 min / 4 essais).
+    app.f2b.policy = Some(PolicyValues {
+        bantime: Some(3600),
+        findtime: Some(600),
+        maxretry: Some(4),
+    });
+    app.f2b.policy_at = Some(now - Duration::from_secs(9));
     app.f2b.jail_infos.insert(
         "sshd".into(),
         (
@@ -261,6 +379,70 @@ fn rule(
         from: from.into(),
         comment: comment.map(|c| c.to_string()),
         ipv6,
+    }
+}
+
+/// Diagnostic d'exemple pour les captures. `after` : état après nettoyage.
+fn diag_sample(after: bool) -> bastion_core::maintenance::MaintDiag {
+    use bastion_core::maintenance::{KernelEntry, MaintDiag, SnapRevision};
+    let gb = |n: f64| (n * 1024.0 * 1024.0 * 1024.0) as u64;
+    let mb = |n: f64| (n * 1024.0 * 1024.0) as u64;
+    MaintDiag {
+        apt_cache_bytes: Some(if after { mb(18.0) } else { gb(1.14) }),
+        log_bytes: Some(gb(1.9)),
+        tmp_bytes: Some(if after { mb(120.0) } else { mb(842.0) }),
+        var_tmp_bytes: Some(mb(64.0)),
+        journal_bytes: Some(if after { mb(210.0) } else { gb(1.6) }),
+        fs_total_bytes: Some(gb(460.0)),
+        fs_free_bytes: Some(if after { gb(284.7) } else { gb(281.9) }),
+        apt_removable: Some(3),
+        running_kernel: Some("6.12.118+deb13-amd64".into()),
+        kernels: vec![
+            KernelEntry {
+                version: "6.1.140-1-amd64".into(),
+                image: "linux-image-6.1.140-1-amd64".into(),
+                headers: None,
+                running: false,
+            },
+            KernelEntry {
+                version: "6.12.107+deb13-amd64".into(),
+                image: "linux-image-6.12.107+deb13-amd64".into(),
+                headers: None,
+                running: false,
+            },
+            KernelEntry {
+                version: "6.12.118+deb13-amd64".into(),
+                image: "linux-image-6.12.118+deb13-amd64".into(),
+                headers: Some("linux-headers-6.12.118+deb13-amd64".into()),
+                running: true,
+            },
+        ],
+        snap_revisions: if after {
+            Vec::new()
+        } else {
+            vec![
+                SnapRevision {
+                    name: "core18".into(),
+                    revision: "2812".into(),
+                },
+                SnapRevision {
+                    name: "firefox".into(),
+                    revision: "4300".into(),
+                },
+            ]
+        },
+        snap_present: true,
+        flatpak_present: true,
+        docker_present: true,
+        docker_df: Some("TYPE TOTAL ACTIVE SIZE RECLAIMABLE\nImages 12 3 4.2GB 1.1GB\n".into()),
+    }
+}
+
+fn local_sample(after: bool) -> crate::maintenance_local::LocalSizes {
+    let mb = |n: f64| (n * 1024.0 * 1024.0) as u64;
+    crate::maintenance_local::LocalSizes {
+        trash_bytes: if after { 0 } else { mb(318.0) },
+        cache_bytes: if after { mb(12.0) } else { mb(764.0) },
     }
 }
 

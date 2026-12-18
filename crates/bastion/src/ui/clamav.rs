@@ -6,6 +6,7 @@ use crate::app::{ConfirmData, ConfirmKind, GuiApp, Modal, Pending};
 use crate::components;
 use crate::icons;
 use crate::theme::{space, text, Palette};
+use bastion_core::install::Service;
 use bastion_core::model::ClamLogSource;
 use bastion_core::op::{Op, ServiceAction};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText};
@@ -35,6 +36,11 @@ pub fn render(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
         components::card_body(ui, p, |ui| {
             components::empty_state(ui, p, t.nav_clamav, t.clam_not_installed);
         });
+        return;
+    }
+
+    // ClamAV absent (sonde `clamscan --version`) : proposition d'installation.
+    if crate::ui::install_banner(app, ui, p, Service::Clamav) {
         return;
     }
 
@@ -192,10 +198,14 @@ fn db_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
     let t = app.tr;
     let mut refresh = false;
     let mut update = false;
+    let mut update_body = false;
     let mut logs_daemon = false;
     let mut logs_freshclam = false;
     let db = app.clam.db.clone();
     let db_at = app.clam.db_at;
+    // En carte étroite, le bouton principal descend dans le corps : dans
+    // l'en-tête il viendrait chevaucher le titre.
+    let narrow = ui.available_width() < 560.0;
 
     components::card(
         ui,
@@ -209,18 +219,32 @@ fn db_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
             if components::icon_button(ui, p, icons::REFRESH, t.tooltip_refresh).clicked() {
                 refresh = true;
             }
-            if components::styled_button(
-                ui,
-                p,
-                &format!("{}  {}", icons::UPDATE, t.clam_update_btn),
-                components::BtnKind::Primary,
-            )
-            .clicked()
+            if !narrow
+                && components::styled_button(
+                    ui,
+                    p,
+                    &format!("{}  {}", icons::UPDATE, t.clam_update_btn),
+                    components::BtnKind::Primary,
+                )
+                .clicked()
             {
                 update = true;
             }
         },
         |ui| {
+            if narrow
+                && components::primary_button(
+                    ui,
+                    p,
+                    &format!("{}  {}", icons::UPDATE, t.clam_update_btn),
+                )
+                .clicked()
+            {
+                update_body = true;
+            }
+            if narrow {
+                ui.add_space(space::S);
+            }
             match &db {
                 Some(db) => {
                     egui::Grid::new("clam-db")
@@ -290,7 +314,7 @@ fn db_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
     if refresh {
         app.send_op(Pending::ClamDb, Op::ClamDbInfo);
     }
-    if update {
+    if update || update_body {
         app.send_op(Pending::ClamUpdate, Op::ClamUpdate);
     }
     if logs_daemon {

@@ -8,6 +8,7 @@ use crate::components;
 use crate::icons;
 use crate::theme::{space, text, Palette};
 use bastion_core::fail2ban::humanize_duration;
+use bastion_core::install::Service;
 use bastion_core::model::{JailInfo, LogSource};
 use bastion_core::op::{Op, ServiceAction};
 use egui::{Align, CornerRadius, FontId, Layout, RichText, Sense, Stroke};
@@ -24,9 +25,16 @@ pub fn render(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
         return;
     }
 
+    // Fail2Ban absent de la cible : proposition d'installation seule.
+    if crate::ui::install_banner(app, ui, p, Service::Fail2ban) {
+        return;
+    }
+
     stats_row(app, ui, p);
     ui.add_space(space::M);
     service_card(app, ui, p);
+    ui.add_space(space::M);
+    policy_card(app, ui, p);
     ui.add_space(space::M);
 
     let jails = app
@@ -79,6 +87,98 @@ fn jail_failed_sum(app: &GuiApp) -> u64 {
 }
 
 // ─── Chiffres clés ───────────────────────────────────────────────────────────
+/// Politique Fail2Ban recommandée : ce qu'elle fait, ce qui s'applique
+/// réellement, et le bouton pour la (ré)appliquer — en local seulement.
+fn policy_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
+    let t = app.tr;
+    let applied = app.f2b_policy_applied();
+    let values = app.f2b.policy.clone();
+    let at = app.f2b.policy_at;
+    let local = app.is_local_target();
+    let busy = app
+        .pending
+        .values()
+        .any(|x| matches!(x, Pending::F2bPolicy));
+    let mut apply = false;
+
+    components::card(
+        ui,
+        p,
+        t.f2b_policy_title,
+        |ui| {
+            match applied {
+                Some(true) => components::tag(ui, p, t.f2b_policy_state_ok, p.success),
+                Some(false) => components::tag(ui, p, t.f2b_policy_state_default, p.warning),
+                None => components::tag(ui, p, t.f2b_policy_state_unknown, p.text_secondary),
+            }
+            if let Some(at) = at {
+                components::since_label(ui, p, t, at);
+            }
+        },
+        |ui| {
+            ui.label(
+                RichText::new(t.f2b_policy_body)
+                    .size(text::SMALL)
+                    .color(p.text_secondary),
+            );
+            ui.add_space(space::S);
+            // Les trois règles tiennent en une phrase, sous une seule coche :
+            // trois coches identiques empilées ne disaient rien de plus.
+            // `horizontal_wrapped` : la phrase se replie au lieu de sortir de
+            // la carte en fenêtre étroite.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                ui.label(icons::icon_sz(icons::CHECK, 14.0, p.success));
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} · {}",
+                        t.f2b_policy_rule_retry, t.f2b_policy_rule_ban, t.f2b_policy_rule_scope
+                    ))
+                    .size(text::SMALL)
+                    .color(p.text),
+                );
+            });
+
+            // Valeurs réellement en vigueur : seulement quand elles diffèrent
+            // de la politique recommandée (sinon l'en-tête le dit déjà).
+            if applied != Some(true) {
+                if let Some(v) = values.filter(|v| v.complete()) {
+                    ui.add_space(space::S);
+                    let ban = humanize_duration(&v.bantime.unwrap_or(0).to_string());
+                    let find = humanize_duration(&v.findtime.unwrap_or(0).to_string());
+                    let retry = v.maxretry.unwrap_or(0);
+                    ui.label(
+                        RichText::new(t.f2b_policy_effective(&ban, &find, retry))
+                            .size(text::MICRO)
+                            .color(p.text_secondary),
+                    );
+                }
+            }
+
+            ui.add_space(space::M);
+            if local {
+                if busy {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(13.0).color(p.accent));
+                        ui.label(
+                            RichText::new(t.f2b_policy_apply_btn)
+                                .size(text::SMALL)
+                                .color(p.text_secondary),
+                        );
+                    });
+                } else if components::primary_button(ui, p, t.f2b_policy_apply_btn).clicked() {
+                    apply = true;
+                }
+            } else {
+                components::hint(ui, p, t.f2b_policy_local_only);
+            }
+        },
+    );
+    if apply {
+        app.f2b_policy_request();
+    }
+}
+
 fn stats_row(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
     let t = app.tr;
     let jails = app
@@ -122,7 +222,6 @@ fn service_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
     let t = app.tr;
     let mut logs = false;
     let mut banned_all = false;
-    let (mut hdr_logs, mut hdr_all) = (false, false);
     let mut reload = false;
     let mut restart = false;
     let mut stop = false;
@@ -148,12 +247,6 @@ fn service_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
         |ui| {
             if let Some(at) = app.f2b.service_at {
                 components::since_label(ui, p, t, at);
-            }
-            if components::icon_button(ui, p, icons::TERMINAL, t.service_log_tooltip).clicked() {
-                hdr_logs = true;
-            }
-            if components::icon_button(ui, p, icons::LIST, t.all_ips_tooltip).clicked() {
-                hdr_all = true;
             }
         },
         |ui| {
@@ -196,19 +289,13 @@ fn service_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
                 } else if components::primary_button(ui, p, t.btn_start).clicked() {
                     start = true;
                 }
-                let (mut a, mut b) = (false, false);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    a = components::link_button(ui, p, t.all_ips_btn).clicked();
-                    b = components::link_button(ui, p, t.service_log_btn).clicked();
-                });
-                banned_all |= a;
-                logs |= b;
+                ui.add_space(10.0);
+                banned_all |= components::link_button(ui, p, t.all_ips_btn).clicked();
+                logs |= components::link_button(ui, p, t.service_log_btn).clicked();
             });
         },
     );
 
-    logs |= hdr_logs;
-    banned_all |= hdr_all;
     if logs {
         app.send_op(
             Pending::Logs,

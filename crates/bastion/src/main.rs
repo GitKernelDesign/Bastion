@@ -13,6 +13,7 @@ mod i18n;
 mod fonts;
 mod glibc_compat;
 mod icons;
+mod maintenance_local;
 mod modal;
 #[cfg(test)]
 mod snapshots;

@@ -3,6 +3,12 @@
 //!
 //! Les toasts sont ancrés au-dessus de la barre d'état et de la navigation
 //! basse : ils ne recouvrent jamais un contrôle.
+//!
+//! Un message fermé par l'utilisateur est **mémorisé** : une actualisation
+//! automatique qui reproduit la même erreur (programme absent, cible
+//! injoignable) ne le réaffiche pas. Les notifications sont réarmées par une
+//! action explicite — actualisation demandée, reconnexion, changement de
+//! langue — ou par la prochaine erreur de nature différente.
 
 use crate::theme::Palette;
 use std::time::{Duration, Instant};
@@ -27,26 +33,123 @@ pub struct Toast {
     action: Option<ToastAction>,
     born: Instant,
     closed: bool,
+    /// Fermé par l'utilisateur (croix ou action), par opposition à
+    /// l'expiration automatique d'un succès.
+    closed_by_user: bool,
 }
+
+/// Nombre de messages « fermés » mémorisés au maximum.
+const MUTED_CAP: usize = 12;
 
 #[derive(Default)]
 pub struct Toasts {
     items: Vec<Toast>,
+    /// Messages fermés par l'utilisateur : ils ne sont plus réaffichés à
+    /// l'identique tant qu'un événement ne réarme pas les notifications
+    /// (reconnexion, actualisation demandée, changement de langue).
+    muted: Vec<String>,
 }
 
 impl Toasts {
     fn push(&mut self, kind: ToastKind, text: String, action: Option<ToastAction>) {
+        // Pas d'empilement d'un message déjà affiché : une erreur de fond
+        // relancée par l'actualisation automatique ne doit pas produire une
+        // pile de doublons.
+        if self.items.iter().any(|t| t.text == text) {
+            return;
+        }
         self.items.push(Toast {
             kind,
             text,
             action,
             born: Instant::now(),
             closed: false,
+            closed_by_user: false,
         });
         // Les toasts s'empilent : on garde au plus 4 entrées lisibles.
         while self.items.len() > 4 {
             self.items.remove(0);
         }
+    }
+
+    /// Erreur remontée par une actualisation automatique : silencieuse si
+    /// l'utilisateur a déjà fermé ce message. Retourne `true` si un toast a
+    /// été ajouté.
+    pub fn error_refresh(&mut self, text: impl Into<String>) -> bool {
+        let text = text.into();
+        if self.muted.contains(&text) {
+            return false;
+        }
+        let before = self.items.len();
+        self.push(ToastKind::Error, text, None);
+        self.items.len() > before
+    }
+
+    /// Ferme toutes les notifications visibles (Échap) comme le ferait la
+    /// croix : les messages sont ensuite mémorisés.
+    /// Retourne `true` si au moins une notification était affichée.
+    pub fn dismiss_all(&mut self) -> bool {
+        let any = !self.items.is_empty();
+        for t in &mut self.items {
+            t.closed = true;
+            t.closed_by_user = true;
+        }
+        self.retain_closed();
+        any
+    }
+
+    /// Ne réaffiche plus `text` (fermeture manuelle).
+    fn mute(&mut self, text: &str) {
+        if self.muted.iter().any(|m| m == text) {
+            return;
+        }
+        self.muted.push(text.to_string());
+        while self.muted.len() > MUTED_CAP {
+            self.muted.remove(0);
+        }
+    }
+
+    /// Réarme toutes les notifications (l'état va être réexaminé).
+    pub fn unmute_all(&mut self) {
+        self.muted.clear();
+    }
+
+    #[cfg(test)]
+    pub fn is_muted(&self, text: &str) -> bool {
+        self.muted.iter().any(|m| m == text)
+    }
+
+    /// Nombre de toasts affichés (tests et captures).
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Texte du toast le plus récent.
+    #[cfg(test)]
+    pub fn last_text(&self) -> Option<&str> {
+        self.items.last().map(|t| t.text.as_str())
+    }
+
+    /// Memoise les messages fermés par l'utilisateur, puis retire les toasts
+    /// clos. Les succès expirés ne sont pas mémorisés : seul un geste
+    /// explicite fait taire un message.
+    fn retain_closed(&mut self) {
+        let closed: Vec<String> = self
+            .items
+            .iter()
+            .filter(|t| t.closed && t.closed_by_user)
+            .map(|t| t.text.clone())
+            .collect();
+        for text in closed {
+            self.mute(&text);
+        }
+        self.items.retain(|t| !t.closed);
     }
 
     pub fn success(&mut self, text: impl Into<String>) {
@@ -85,7 +188,7 @@ impl Toasts {
                 toast.closed = true;
             }
         }
-        self.items.retain(|t| !t.closed);
+        self.retain_closed();
 
         let mut actions: Vec<ToastAction> = Vec::new();
 
@@ -106,7 +209,7 @@ impl Toasts {
                         render_toast(ui, p, t, toast, &mut actions);
                     }
                 });
-            self.items.retain(|t| !t.closed);
+            self.retain_closed();
         }
         actions
     }
@@ -166,6 +269,7 @@ fn render_toast(
                     {
                         actions.push(action);
                         toast.closed = true;
+                        toast.closed_by_user = true;
                     }
                 }
             });
@@ -185,8 +289,101 @@ fn render_toast(
                     .clicked()
                 {
                     toast.closed = true;
+                    toast.closed_by_user = true;
                 }
             });
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erreur_identique_non_empilee() {
+        // Deux cycles d'actualisation qui échouent de la même façon : un seul
+        // toast, même si l'erreur est relancée toutes les 5 s.
+        let mut ts = Toasts::default();
+        assert!(ts.error_refresh("programme « fail2ban-client » introuvable"));
+        assert!(!ts.error_refresh("programme « fail2ban-client » introuvable"));
+        assert_eq!(ts.len(), 1);
+    }
+
+    #[test]
+    fn erreur_fermee_ne_revient_pas() {
+        // Le scénario du rapport : l'utilisateur ferme la notification, puis
+        // l'actualisation automatique reproduit la même erreur.
+        let mut ts = Toasts::default();
+        ts.error_refresh("programme « fail2ban-client » introuvable");
+        ts.dismiss_all();
+        assert!(ts.is_empty(), "le toast doit disparaître");
+        assert!(ts.is_muted("programme « fail2ban-client » introuvable"));
+
+        for _ in 0..20 {
+            assert!(!ts.error_refresh("programme « fail2ban-client » introuvable"));
+        }
+        assert!(ts.is_empty(), "aucun retour après fermeture");
+    }
+
+    #[test]
+    fn actualisation_demandee_rearme_les_notifications() {
+        let mut ts = Toasts::default();
+        ts.error_refresh("cible injoignable");
+        ts.dismiss_all();
+        assert!(!ts.error_refresh("cible injoignable"));
+
+        ts.unmute_all();
+        assert!(ts.error_refresh("cible injoignable"));
+    }
+
+    #[test]
+    fn une_erreur_differente_est_toujours_notifiee() {
+        let mut ts = Toasts::default();
+        ts.error_refresh("programme « fail2ban-client » introuvable");
+        ts.dismiss_all();
+        assert!(!ts.is_muted("programme « ufw » introuvable"));
+        assert!(ts.error_refresh("programme « ufw » introuvable"));
+    }
+
+    #[test]
+    fn expiration_automatique_ne_rend_pas_muet() {
+        // Un succès qui expire tout seul ne doit pas être mémorisé : sinon un
+        // même message de succès ne s'afficherait plus jamais.
+        let mut ts = Toasts::default();
+        ts.success("règle ajoutée");
+        ts.items[0].closed = true; // expiration, sans geste utilisateur
+        ts.retain_closed();
+        assert!(ts.is_empty());
+        assert!(!ts.is_muted("règle ajoutée"));
+        ts.success("règle ajoutée");
+        assert_eq!(ts.len(), 1);
+    }
+
+    #[test]
+    fn liste_des_messages_fermes_est_bornee() {
+        let mut ts = Toasts::default();
+        for i in 0..(MUTED_CAP * 3) {
+            let msg = format!("erreur {i}");
+            ts.error(msg.clone());
+            ts.dismiss_all();
+        }
+        assert_eq!(ts.muted.len(), MUTED_CAP);
+        // Les plus récents sont conservés, les plus anciens oubliés.
+        assert!(ts.is_muted(&format!("erreur {}", MUTED_CAP * 3 - 1)));
+        assert!(!ts.is_muted("erreur 0"));
+    }
+
+    #[test]
+    fn ordre_conserve_le_dernier_message() {
+        let mut ts = Toasts::default();
+        ts.error("a");
+        ts.error("b");
+        assert_eq!(ts.last_text(), Some("b"));
+
+        // Échap (ou la croix) ferme tout et mémorise chaque message.
+        ts.dismiss_all();
+        assert!(ts.is_empty());
+        assert!(ts.is_muted("a") && ts.is_muted("b"));
+    }
 }

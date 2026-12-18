@@ -9,6 +9,7 @@ use crate::app::{ConfirmData, ConfirmKind, GuiApp, Modal, Pending};
 use crate::components;
 use crate::icons;
 use crate::theme::{space, text, Palette};
+use bastion_core::install::Service;
 use bastion_core::model::*;
 use bastion_core::op::{Op, ServiceAction};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
@@ -22,6 +23,12 @@ pub fn render(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
                 app.screen = crate::app::Screen::Connect;
             }
         });
+        return;
+    }
+
+    // 0. UFW absent de la cible : l'écran se réduit à la proposition
+    //    d'installation (aucune règle lisible sans l'outil).
+    if crate::ui::install_banner(app, ui, p, Service::Ufw) {
         return;
     }
 
@@ -162,28 +169,6 @@ fn status_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
             ui.add_space(space::M);
             components::hairline(ui, p);
             ui.add_space(space::M);
-
-            // Résumé des politiques : lecture immédiate, édition plus bas.
-            if let Some(st) = &app.firewall.status {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                    let p_in = st.defaults.incoming.unwrap_or(Policy::Deny);
-                    let p_out = st.defaults.outgoing.unwrap_or(Policy::Allow);
-                    let p_rt = st.defaults.routed.unwrap_or(Policy::Deny);
-                    policy_pill(ui, p, t.policy_incoming, t.policy(p_in), policy_tone(p, p_in));
-                    policy_pill(ui, p, t.policy_outgoing, t.policy(p_out), policy_tone(p, p_out));
-                    policy_pill(ui, p, t.policy_routed, t.policy(p_rt), policy_tone(p, p_rt));
-                    let lvl = if st.logging_on {
-                        t.log_level(st.logging_level.unwrap_or(LogLevel::Low))
-                    } else {
-                        t.log_off
-                    };
-                    let tone = if st.logging_on { p.warning } else { p.text_secondary };
-                    policy_pill(ui, p, t.fw_stat_logging, lvl, tone);
-                });
-            }
-
-            ui.add_space(space::M);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 let busy_report = app.pending.values().any(|x| matches!(x, Pending::Report));
@@ -227,41 +212,6 @@ fn status_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
         app.send_op(Pending::RefreshUfwService, Op::UfwServiceState);
         app.send_op(Pending::RefreshRules, Op::UfwRules);
     }
-}
-
-/// Teinte d'une politique : vert = autorisé, rouge = refusé, ambre = rejeté.
-fn policy_tone(p: &Palette, pol: Policy) -> egui::Color32 {
-    match pol {
-        Policy::Allow => p.success,
-        Policy::Deny => p.danger,
-        Policy::Reject => p.warning,
-    }
-}
-
-/// Pastille « libellé · valeur » teintée selon la politique.
-fn policy_pill(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    label: &str,
-    value: &str,
-    tone: egui::Color32,
-) {
-    Frame::NONE
-        .fill(p.soft(tone))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
-                ui.label(RichText::new(label).size(text::MICRO).color(p.text_secondary));
-                ui.label(
-                    RichText::new(value)
-                        .size(text::MICRO)
-                        .color(p.text)
-                        .family(egui::FontFamily::Name("Medium".into())),
-                );
-            });
-        });
 }
 
 // ─── Chiffres clés ───────────────────────────────────────────────────────────

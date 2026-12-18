@@ -1,6 +1,6 @@
 [package]
 name = "bastion"
-description = "Bastion — interface graphique de gestion UFW & Fail2Ban (local et SSH)"
+description = "Bastion — interface graphique UFW, Fail2Ban, ClamAV et entretien Debian (local et SSH)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

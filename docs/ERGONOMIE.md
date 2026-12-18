@@ -123,7 +123,27 @@
 2. Filtres : Tout / Erreurs / Pare-feu / Fail2Ban ; bouton « Copier » pour
    exporter l'entrée vers le presse-papier (utile pour un ticket).
 
-### US6 — Administration hors-ligne / erreur (P2)
+### US6 — Entretenir un poste encombré (P1)
+1. Écran **Entretien** (raccourci `Ctrl+5`) : le bloc unique invite à lancer un **diagnostic**, action en lecture seule qui mesure en quelques secondes.
+2. Le bandeau affiche une jauge d'occupation du disque et un total « récupérable » ; sous lui, la liste des routines — chacune avec sa mesure réelle et sa case à cocher. La sélection de départ est la recommandation sûre.
+3. P1 décoche ce qu'il veut garder (« Anciens noyaux », « Docker »), ou clique **Tout cocher**. Le compte se met à jour ; à zéro, le bouton de nettoyage se désactive.
+4. P1 clique **Nettoyer la sélection** : une confirmation liste exactement les routines retenues, dans l'ordre de sécurité, et rappelle que rien d'autre n'est touché.
+5. Pendant l'exécution, l'écran devient le suivi du travail : étape en cours (roue + compteur), étapes faites avec le gain mesuré, étapes à venir, barre de progression.
+6. À la fin, la liste revient, avec une ligne de bilan et la comparaison **avant/après** (écart vert quand la nouvelle est bonne) et l'espace récupéré ; une notification de bilan s'affiche.
+
+### US6 bis — Installer le service qui manque (P1)
+1. P1 ouvre l'écran **Pare-feu** sur une machine fraîchement installée : `ufw` n'y est pas. L'écran ne montre ni état ni règles — seulement un bandeau : « UFW n'est pas installé » et le bouton **Installer**.
+2. Le bouton ouvre une confirmation qui annonce tout : les paquets exacts, la politique entrante « refusé », la sortante « autorisée », **le port SSH de la connexion** laissé ouvert et l'activation du pare-feu. Rien d'autre n'est ouvert.
+3. Pendant l'installation (APT peut prendre plusieurs minutes), la roue et le compteur remplacent le bouton ; le rafraîchissement automatique est suspendu pour ne pas faire la queue derrière `apt-get`.
+4. À la fin, l'écran se recharge de lui-même : l'état du pare-feu apparaît, la règle SSH est visible dans la table. Si une étape obligatoire a échoué, rien n'est activé et l'erreur exacte est notifiée.
+
+### US6 ter — Adopter une politique Fail2Ban saine (P1)
+1. P1 installe Fail2Ban depuis l'écran (US6 bis) : Bastion dépose aussitôt sa politique — quatre essais en dix minutes, une heure de bannissement qui double à chaque récidive, `sshd` protégée, machine jamais bannie.
+2. Plus tard, sur une machine où Fail2Ban était déjà là, la carte **Politique recommandée** affiche « Réglages d'origine du système » : les valeurs réellement en vigueur (10 min / 10 min / 5 essais) sont lisibles sous les trois règles expliquées.
+3. P1 clique **Appliquer** : la confirmation nomme le fichier déposé et rappelle que `jail.local` reste prioritaire. Après redémarrage du service, la carte passe au vert « Politique appliquée » et les valeurs effectives sont relues — pas une promesse, une mesure.
+4. Sur une cible SSH, la carte reste informative et le bouton est remplacé par « Applicable à la machine locale uniquement » : la configuration système ne traverse jamais le réseau.
+
+### US7 — Administration hors-ligne / erreur (P2)
 1. Le serveur distant ne répond plus → l'indicateur de connexion passe à l'ambre
    « Reconnexion… » puis rouge « Déconnecté ». Les zones de données se figent
    (données grisées + mention « dernier état il y a 3 min »), les boutons
@@ -141,9 +161,8 @@
 
 ```
 Pare-feu                                        ← écran courant
-├─ Barre supérieure (54)   ● Local (assistant root) ›     Auto  ⟳  ⋮
 ├─ Barre latérale (224)    identité · Administration · Suivi · Paramètres
-│                          pied : v0.3.1 · ● ● · Local (assistant root)
+│                          pied : version · ● Local (assistant root)
 ├─ En-tête (fixe)          Pare-feu
 │                          État du pare-feu UFW, politiques et règles en vigueur.
 ├─ Contenu (défile)
@@ -159,7 +178,6 @@ Pare-feu                                        ← écran courant
 
 ```
 Pare-feu
-├─ Barre supérieure (54)   ● Local (assistant root) ›           ⟳   ⋮
 ├─ En-tête (fixe)          Pare-feu + sous-titre
 ├─ Contenu (défile, une colonne)
 │  ├─ Carte pleine largeur
@@ -169,17 +187,18 @@ Pare-feu
 ```
 
 - **Barre latérale** (224 px) : identité (« Bastion · UFW & Fail2Ban »), deux
-  groupes — *Administration* (Connexion, Pare-feu, Fail2Ban, Antivirus) et *Suivi*
-  (Journal) —, Paramètres ancré en bas, puis un pied de barre : version, deux points
-  d'état (outils détectés) et la cible courante. L'entrée active est une pilule
+  groupes — *Administration* (Connexion, Pare-feu, Fail2Ban, Antivirus, Entretien)
+  et *Suivi* (Journal) —, Paramètres ancré en bas, puis un pied de barre réduit à
+  l'essentiel : la version et la cible courante (point d'état + libellé). L'entrée active est une pilule
   teintée doublée d'une barre d'accent à gauche ; les entrées concernées portent un
   badge chiffré (règles, prisons), jamais un « 0 ».
 - **Pas de repli en icônes** : sous 720 px la navigation passe en bas d'écran. Un
   seul point de bascule, moins de modes à maintenir, des libellés toujours lisibles.
-- **Barre supérieure** (54 px) : elle donne le **contexte** (quelle machine suis-je
-  en train de toucher ?) — pastille verte (local), bleue (SSH, nom du serveur en
-  mono), rouge (déconnecté) —, puis actualiser et menu. C'est la seule barre toujours
-  identique d'un écran à l'autre.
+- **Aucune barre supérieure** : le contexte (quelle machine suis-je en train de
+  toucher ?) est porté une seule fois, par le **pied de la barre latérale** —
+  point d'état + libellé de cible, puis la version. Une barre du haut qui répète
+  la cible, l'actualisation automatique et les entrées de navigation ne faisait
+  que doubler des informations déjà présentes : elle a été supprimée.
 - **En-tête d'écran** : titre 21 px SemiBold + sous-titre 12 px en texte secondaire ;
   il reste fixe pendant que le contenu défile en dessous.
 - **Cartes** : rayon 13 px, bordure 1 px, padding 16–18 px, **aucune ombre** — la
@@ -223,6 +242,11 @@ Connexion
   sécurité (TOFU) que l'on veut lire avant de cliquer.
 
 ### 4.3 Écran « Pare-feu » (UFW)
+
+Quand `ufw` est absent de la cible (sonde `ufw --version`), l'écran se réduit à
+un bandeau « UFW n'est pas installé » + bouton **Installer** : ni état, ni
+règles, ni bouton inopérant. Le même motif sert aux écrans Fail2Ban et
+Antivirus (voir 4.9).
 
 ```
 Pare-feu
@@ -289,6 +313,13 @@ offre sa contrepartie textuelle exacte.
 
 ### 4.5 Écran « Fail2Ban »
 
+La carte **Politique recommandée** (sous la carte de service) tient en trois
+lignes de principes, une puce d'état (« Politique appliquée » / « Réglages
+d'origine du système » / « État inconnu ») et la ligne des valeurs réellement
+en vigueur, lues sur la prison `sshd`. Le bouton **Appliquer** n'apparaît qu'en
+local : ailleurs, une phrase l'explique au lieu d'un bouton inopérant.
+
+
 ```
 Fail2Ban
 ├─ Tuiles : 3 Prisons · 5 Bannies · 54 Échecs
@@ -322,7 +353,49 @@ Fail2Ban
 - Les journaux restent à portée de main dans l'en-tête du service (journal du
   service, toutes les IP bannies) : ce sont des consultations, pas des actions.
 
-### 4.6 Écran « Journal »
+### 4.6 Écran « Entretien »
+
+**Un seul bloc**, comme une liste de courses : *Éléments à nettoyer*. Ce que
+l'écran montre, de haut en bas :
+
+1. **En-tête** — titre et action unique (*Diagnostic*, avec l'heure de la
+   dernière mesure à côté) ;
+2. **Bandeau de mesure** — jauge d'occupation du disque (accent, ambre au-delà
+   de 75 %, rouge au-delà de 90 %), total « Récupérable » (somme des seules
+   mesures en octets), et, si des mesures manquent, la mention « diagnostic
+   partiel ». L'explication des mesures tient dans l'infobulle de la jauge :
+   elle n'occupe plus deux lignes d'écran ;
+3. **La liste cochable** — quatre sections (système et paquets ; journaux et
+   temporaires ; paquets universels et conteneurs ; session utilisateur), une
+   case par routine, sa mesure réelle alignée à droite, son explication en
+   infobulle. Le contexte utile reste au plus près de la ligne concernée :
+   rétention des journaux (7 / 14 / 30 jours), noyau en cours conservé,
+   révisions Snap visées. Les outils absents affichent « absent » et
+   désactivent la case ;
+4. **Barre d'action** — *Tout cocher*, *Recommandée*, le compte
+   (« 6 sur 10 sélectionnés ») et le bouton plein *Nettoyer la sélection*,
+   désactivé tant que rien n'est coché ;
+5. **Après une passe** — une ligne de bilan (« Séquence terminée · 6/6 ») puis
+   le tableau **Avant / Après / Écart** avec l'espace récupéré. C'est lui qui
+   porte le détail chiffré : rien n'est répété ailleurs.
+
+Pendant une passe, l'écran **change de mode** : les cases laisseraient croire
+qu'on peut encore agir, elles disparaissent. Reste le suivi du travail — étape
+en cours (roue + chrono), barre de progression, chronologie des étapes faites
+(gain mesuré) et à venir.
+
+En fenêtre large (≥ 820 px de contenu), la liste passe en **deux colonnes** :
+les dix routines et la barre d'action tiennent alors sans défiler. En fenêtre
+étroite, une seule colonne, la liste s'empile et l'écran défile.
+
+Décisions propres à l'écran : une seule routine à la fois (la sélection est une
+file, pas du parallélisme) ; la sélection survit aux actualisations et repart de
+la recommandation quand la cible change (locale ↔ SSH) ; la corbeille et les
+caches n'apparaissent qu'en session locale, avec la mention en infobulle sur le
+titre de section ; aucune action n'est jamais silencieuse (même un nettoyage
+local sans commande entre dans le Journal).
+
+### 4.7 Écran « Journal »
 
 ```
 Journal
@@ -348,7 +421,7 @@ Journal
 - Effacement confirmé par une modale ; plafond de 500 entrées en mémoire
   (anti-croissance), mention affichée.
 
-### 4.7 Écran « Paramètres »
+### 4.8 Écran « Paramètres »
 
 Quatre cartes, sans bouton « Enregistrer » : chaque contrôle est persisté
 immédiatement.
@@ -363,7 +436,7 @@ Paramètres
 ├─ Carte « Actualisation automatique »
 │  ├─ Actualiser l'état périodique                           [switch]
 │  ├─ Intervalle    [——●————————] 5.0 s              (toujours actif)
-│  └─ Raccourcis clavier : Ctrl+1…6 · Ctrl+R · Ctrl+N
+│  └─ Raccourcis clavier : Ctrl+1…7 · Ctrl+R · Ctrl+N
 ├─ Carte « Données et sécurité »   chemin (mono) · [Ouvrir] [Oublier]
 └─ Carte « À propos »              ⬢ Bastion v0.3.1 · GPL-3.0
 ```
@@ -380,19 +453,27 @@ Paramètres
 - **À propos** : version, licence, une phrase sur l'assistant root.
 - En large, les quatre cartes forment une grille ; en compact, une seule colonne.
 
-### 4.8 Composants transverses
+### 4.9 Composants transverses
 
 - **Toast** (au-dessus de la barre d'état, 4 s, empilable, 4 au plus) : succès /
   erreur / info ; optionnellement un bouton d'action (« Annuler »). Les erreurs
   restent jusqu'à fermeture manuelle. Le placement est calculé pour **ne jamais
   recouvrir** la barre d'état ni la navigation basse.
+- **Bandeau « service absent »** : teinte ambre, icône de téléchargement, un
+  titre (« UFW n'est pas installé »), une phrase d'explication et **un seul**
+  bouton primaire. Il remplace le contenu de l'écran quand l'outil manque : rien
+  d'inopérant n'est affiché. Pendant l'installation, le bouton laisse place à
+  une roue et un compteur.
 - **Modale** : fond assombri, focus piégé, `Échap` = Annuler, `Entrée` = action
-  principale. Le bouton dangereux est le plus à droite, en teinte danger pleine.
+  principale. Le bouton dangereux est le plus à droite, en teinte danger pleine ;
+  une confirmation constructive (installation) utilise la teinte d'accent.
 - **Bouton désactivé** : fond neutre (`card_hover` atténué) + contour, texte en
   secondaire — jamais une barre d'accent délavée qui ressemblerait à une barre de
   progression.
 - **Indicateur de connexion** : point vert/bleu/ambre/rouge + libellé, jamais de
   vert si la dernière commande a échoué (l'état est réévalué à chaque cycle).
+  Un seul emplacement : le pied de la barre latérale (et l'écran Connexion, où
+  l'on se déconnecte). Aucun doublon dans une barre supérieure.
 - **Chargement** : le bouton devient spinner + texte ; les données précédentes
   restent affichées, atténuées — jamais d'écran vide qui clignote.
 - **Tuiles** : grille qui évite les lignes incomplètes (quatre tuiles = 2 × 2, pas
@@ -463,6 +544,8 @@ d'icône seule pour une action). Pas d'emoji.
 | Clic sur action | bouton verrouillé immédiatement (anti double-clic), spinner, puis résultat |
 | Rafraîchissement auto | silencieux, indicateur « il y a Ns » ; suspendu si fenêtre non focalisée |
 | Erreur de commande | toast rouge persistant + entrée Journal ; le message système est affiché tel quel |
+| Service absent | bandeau sur l'écran concerné + bouton **Installer** ; la confirmation annonce paquets et règles ; roue et compteur pendant l'opération ; l'écran se recharge ensuite tout seul |
+| Erreur récurrente d'actualisation | notifiée **une seule fois** : une fois fermée (croix ou `Échap`), le même message ne revient pas ; il reste dans la barre d'état. Le toast n'est réarmé que par une action explicite (actualisation demandée, reconnexion, changement de langue) ou par une erreur de nature différente |
 | Succès | toast vert 4 s (désactivable dans Paramètres) |
 | Action réversible | toast avec « Annuler » (débannir/bannir, supprimer règle → recréable via Journal) |
 | Déconnexion réseau | état figé gris + bandeau reconnexion ; saisies en cours préservées |
@@ -472,8 +555,8 @@ d'icône seule pour une action). Pas d'emoji.
 ## 7. Accessibilité et clavier
 
 - Navigation clavier intégrale ; focus visible (contour accent 2 px).
-- Raccourcis : `Ctrl+R` actualiser · `Ctrl+N` nouvelle règle · `Ctrl+1…6`
-  écrans · `Échap` fermer modale/toast d'erreur.
+- Raccourcis : `Ctrl+R` actualiser · `Ctrl+N` nouvelle règle · `Ctrl+1…7`
+  écrans · `Échap` fermer la modale ou les notifications visibles.
 - Taille de texte réglable (S/M/L → facteur 0.9/1.0/1.15) — tout le layout
   s'adapte, les tables deviennent défilantes.
 - Contraste minimum AA (4.5:1) vérifié sur les deux thèmes pour les textes.
@@ -494,6 +577,23 @@ d'icône seule pour une action). Pas d'emoji.
 
 ---
 
+## 8 bis. Entretien : la confiance par la mesure
+
+L'écran applique les principes de la section 8 à des actions destructrices :
+
+- **Avant** : chaque routine affiche l'occupation qu'elle vise et une barre
+  d'impact relative à la famille ; la confirmation chiffre ce qui part
+  (« 1,1 Go seront supprimés », « 3 paquet(s) seront supprimés ») et rappelle ce
+  qui reste (noyau courant, configurations, volumes Docker…).
+- **Pendant** : l'utilisateur voit *quelle* commande tourne (libellé de l'étape),
+  depuis *combien de temps* (compteur) et ce qui est *déjà fait* (coches + gains).
+  Aucun écran d'attente anonyme.
+- **Après** : la comparaison avant/après est une mesure, pas une promesse ; le
+  bilan est répété en notification et l'action est journalisée.
+- **Refus explicites** : pas de « nettoyage profond » automatique, pas de
+  suppression de volumes Docker, pas de purge des journaux sans choix de
+  rétention, pas de suppression de noyaux sans noyau courant identifié.
+
 ## 9. Matrice des fonctionnalités v1
 
 | | v1 | Futur |
@@ -509,6 +609,8 @@ d'icône seule pour une action). Pas d'emoji.
 | Local root/polkit, SSH (mot de passe/clé, TOFU, sudo optionnel) | ✅ | agent, clés générées |
 | ClamAV : services, bases de signatures, mise à jour, analyse à la demande | ✅ | quarantaine |
 | Journal des actions de l'app, paramètres, thèmes système/clair/sombre | ✅ | filtre texte |
+| Installation d'UFW / Fail2Ban / ClamAV depuis l'écran concerné | ✅ | mises à jour de paquets |
+| Politique Fail2Ban recommandée (poste de travail), état mesuré, application en local | ✅ | politiques par service |
 | Interface en 8 langues (FR/EN/ES/DE/PT/IT/UK/RU) | ✅ | |
 
 ## 10. Décisions refusées (sobriété assumée)
@@ -517,10 +619,16 @@ d'icône seule pour une action). Pas d'emoji.
 - **Pas d'animations décoratives** ; seuls les changements d'état sont visibles.
 - **Pas de mode « sécurité en 1 clic »** qui masquerait les règles réelles.
 - **Pas d'édition de fichiers de configuration par formulaire** (jail.local, ufw
-  user rules) en v1 : trop de variations de format = risque de casser la config
-  d'un utilisateur ; l'app gère par les commandes officielles uniquement.
+  user rules) : trop de variations de format = risque de casser la config d'un
+  utilisateur. Une seule exception, volontairement étroite : Bastion dépose son
+  propre fichier de politique Fail2Ban (`jail.d/50-bastion.conf`), au contenu
+  **figé** et sans aucun champ de saisie — il pose des valeurs par défaut, il
+  n'édite pas celles de l'administrateur, et `jail.local` reste prioritaire.
 - **Pas de persistance des mots de passe**, même chiffrée : le risque n'est pas
   compensé par le confort.
+- **Pas de ports « utiles » pré-ouverts** à l'installation d'UFW : ni HTTP, ni
+  SMB, ni mDNS. Seul le port SSH de la connexion est laissé ouvert — ouvrir plus
+  supposerait de deviner les usages, et un pare-feu qui devine n'en est plus un.
 
 ---
 
@@ -553,3 +661,75 @@ graphiques ni de jauges (des chiffres et des états suffisent), pas de densité
 **Vérification** : 14 captures hors écran (clair/sombre, compact/large, FR/EN/DE)
 produites par un test ignoré, contrastes AA testés unitairement, 49 tests verts,
 `cargo check` sans avertissement.
+
+## 12. Refonte UX/UI (v0.4.0) : doublons, mise en page, liste des éléments
+
+### 12.1 Doublons visuels supprimés
+
+| Doublon | Décision |
+|---|---|
+| Entretien : six tuiles (cache APT, journaux, temporaires, corbeille, caches, espace libre) répétant les chiffres des lignes de routines | Tuiles supprimées ; la jauge de disque et un total « Récupérable » suffisent, chaque routine porte sa mesure |
+| Pare-feu : rangée de pastilles Entrée / Sortie / Routage / Journalisation dans la carte d'état | Supprimée : la carte « Politiques par défaut » dit la même chose, et la modifie |
+| Fail2Ban : trois coches vertes empilées pour trois règles | Une seule coche, une phrase qui réunit les trois règles |
+| Fail2Ban : ligne « En vigueur : … » alors que la politique recommandée est déjà appliquée | Affichée uniquement lorsque les valeurs diffèrent de la recommandation |
+| Fail2Ban : icônes d'en-tête doublant les liens texte (*Journal*, *Tout afficher*) | Icônes retirées ; les liens sont dans le flux, donc plus de chevauchement à 360 px |
+| ClamAV : bouton de mise à jour dans l'en-tête à côté du titre « Bases de signatures » | Bouton déplacé dans le corps en fenêtre étroite (< 560 px) |
+
+### 12.2 Audit automatisé de la mise en page
+
+Un test rend **chaque écran** à neuf tailles (360×640 → 1600×1000) et échoue si
+une forme dépasse la largeur, ou si deux textes se recouvrent **sur la même
+ligne**. La mesure se fait sur l'**encre** des glyphes : la taille déclarée d'une
+galerie alignée à droite ne correspond pas aux pixels peints. Les icônes (glyphe
+unique de la zone à usage privé) sont exclues — leur hauteur de ligne n'a rien à
+voir avec leur dessin.
+
+Quatre défauts réels ont été trouvés et corrigés par cet audit : *Recharger*
+chevauchant *Journal* (Fail2Ban), *Mettre à jour* chevauchant le titre des bases
+(ClamAV), le compte de sélection chevauchant les pastilles (360 px), et le
+compte chevauchant le bouton dans une barre d'action alignée à droite — cette
+composition a été abandonnée au profit d'une barre empilée, plus sûre.
+
+### 12.5 Entretien en un seul bloc
+
+L'écran d'entretien comptait quatre blocs empilés (diagnostic, séquence,
+quatre cartes de familles) plus une fenêtre de sélection : trois façons
+différentes de dire la même chose. La v0.4.1 n'en garde qu'une — la liste
+cochable, directement sur l'écran :
+
+| Avant | Après | Pourquoi |
+|---|---|---|
+| Carte « Diagnostic » + carte « Nettoyage recommandé » + 4 cartes de familles | **Un seul bloc** « Éléments à nettoyer » | Trois entrées pour une action : le regard ne savait plus où agir |
+| Boutons « Nettoyer » sur chaque ligne + bouton « Lancer la séquence » + fenêtre de sélection | **Cases à cocher** + « Nettoyer la sélection » | Une seule grammaire d'action, et la sélection devient visible et réversible |
+| Fenêtre « Éléments à nettoyer » (doublon de l'écran) | Supprimée | La liste est sur l'écran : plus de fenêtre à ouvrir pour voir ce qu'on nettoie |
+| Bilan de passe + chronologie + tableau avant/après | Chronologie **pendant** la passe, bilan en une ligne et tableau après | Le détail chiffré n'existe qu'à un endroit |
+| Liste sur une colonne, action sous la ligne 10 | **Deux colonnes** au-delà de 820 px de contenu | La barre d'action reste visible sans défiler en 1180 × 860 |
+
+### 12.6 Barre supérieure supprimée
+
+La barre du haut (54 px) répétait ce que la barre latérale disait déjà :
+
+| Doublon | Décision |
+|---|---|
+| Pastille de cible « Local (assistant root) » / « user@hôte » | Supprimée : le pied de la barre latérale porte déjà le point d'état et le libellé de cible |
+| Bouton d'actualisation globale | Supprimé : chaque carte a son actualisation, et `Ctrl+R` reste le raccourci global |
+| Bascule « Auto » | Supprimée : l'état de l'actualisation automatique est dans la barre d'état (bas d'écran) et le réglage dans *Paramètres* |
+| Menu « ⋮ » (Journal, Paramètres, actualisation, déconnexion) | Supprimé : Journal et Paramètres sont dans la navigation ; la déconnexion est sur l'écran Connexion |
+| Deux points d'outils à côté de la version | Supprimés : l'état des outils est sur les écrans concernés (et l'écran Connexion) |
+
+L'écran gagne 54 px de hauteur utile et un seul endroit par information. En
+fenêtre étroite (pas de barre latérale), le contexte de cible reste consultable
+sur l'écran **Connexion**.
+
+### 12.3 Composant `check_row`
+
+Une ligne cochable du design system : case 18 px, libellé en Medium tronqué par
+une ellipse, mesure en monospace collée à droite, toute la ligne cliquable,
+état désactivé lisible. Le libellé est mis en page par un `LayoutJob` borné
+(`max_rows: 1`, `overflow_character: '…'`) : il ne peut pas pousser la mesure.
+
+### 12.4 Vérification
+
+26 captures hors écran, 130 tests verts (`cargo test --workspace`), clippy sans
+nouvel avertissement dans le code ajouté (`--all-targets` échoue encore sur
+quatre lints préexistants dans les tests du cœur).

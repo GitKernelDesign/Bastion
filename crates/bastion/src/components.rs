@@ -330,13 +330,16 @@ pub fn card_body<R>(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui) -> R) -
 }
 
 /// Sous-titre de section à l'intérieur d'une carte.
-pub fn section(ui: &mut Ui, p: &Palette, label: &str) {
+///
+/// Retourne sa réponse : une précision peut être accrochée en infobulle
+/// plutôt qu'écrite en clair sous la section (l'écran reste dense).
+pub fn section(ui: &mut Ui, p: &Palette, label: &str) -> Response {
     ui.label(
         RichText::new(label.to_uppercase())
             .size(text::MICRO)
             .color(p.text_secondary)
             .family(egui::FontFamily::Name("Medium".into())),
-    );
+    )
 }
 
 /// Filet horizontal discret.
@@ -603,6 +606,109 @@ pub fn chip(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> Response {
     );
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
+    resp
+}
+
+/// Ligne cochable : case, libellé, valeur alignée à droite.
+///
+/// Toute la rangée répond au clic. Le dessin passe par le peintre : la valeur
+/// reste collée au bord droit et le libellé est tronqué par une ellipse au
+/// lieu de la chevaucher — c'est la garantie tenue par l'audit de mise en page.
+/// Désactivée, la ligne garde sa lisibilité mais ne réagit plus.
+pub fn check_row(
+    ui: &mut Ui,
+    p: &Palette,
+    on: bool,
+    enabled: bool,
+    label: &str,
+    value: &str,
+) -> Response {
+    let height = 30.0;
+    let width = ui.available_width();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (_, resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, label));
+    let r = resp.rect;
+
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(r, CornerRadius::same(shape::R_INPUT), p.card_hover);
+    }
+
+    // Case à cocher : 18 px, centrée verticalement, à 10 px du bord.
+    let side = 18.0;
+    let box_rect = egui::Rect::from_center_size(
+        egui::pos2(r.left() + 10.0 + side * 0.5, r.center().y),
+        Vec2::splat(side),
+    );
+    let (fill, stroke_col, mark_col) = if !enabled {
+        (
+            Color32::TRANSPARENT,
+            blend(p.border, p.card, 0.5),
+            p.text_secondary,
+        )
+    } else if on {
+        (p.accent, p.accent, readable_on(p.accent, p))
+    } else if resp.hovered() {
+        (Color32::TRANSPARENT, p.accent, p.text_secondary)
+    } else {
+        (Color32::TRANSPARENT, p.border_strong, p.text_secondary)
+    };
+    ui.painter().rect(
+        box_rect,
+        CornerRadius::same(5),
+        fill,
+        Stroke::new(1.4, stroke_col),
+        StrokeKind::Inside,
+    );
+    if on {
+        let g = ui.painter().layout_no_wrap(
+            icons::CHECK.to_string(),
+            FontId::new(12.0, egui::FontFamily::Name("Icon".into())),
+            mark_col,
+        );
+        ui.painter()
+            .galley(box_rect.center() - g.size() * 0.5, g, mark_col);
+    }
+
+    // Valeur à droite, libellé dans l'espace restant.
+    let value_galley = if value.is_empty() {
+        None
+    } else {
+        Some(ui.painter().layout_no_wrap(
+            value.to_owned(),
+            FontId::new(text::SMALL, egui::FontFamily::Monospace),
+            p.text_secondary,
+        ))
+    };
+    let value_w = value_galley.as_ref().map_or(0.0, |g| g.size().x);
+    let label_left = box_rect.right() + 10.0;
+    let label_right = (r.right() - 10.0 - value_w - 12.0).max(label_left + 20.0);
+    let font = FontId::new(text::LABEL, egui::FontFamily::Name("Medium".into()));
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
+        font,
+        if enabled { p.text } else { p.text_secondary },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: label_right - label_left,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    ui.painter().galley(
+        egui::pos2(label_left, r.center().y - galley.size().y * 0.5),
+        galley,
+        if enabled { p.text } else { p.text_secondary },
+    );
+    if let Some(g) = value_galley {
+        let pos = egui::pos2(
+            r.right() - 10.0 - g.size().x,
+            r.center().y - g.size().y * 0.5,
+        );
+        ui.painter().galley(pos, g, p.text_secondary);
+    }
     resp
 }
 
@@ -1187,4 +1293,154 @@ mod tests {
         assert_eq!(readable_on(dark.accent, &dark), dark.on_accent);
         assert_eq!(readable_on(dark.danger, &dark), dark.on_accent);
     }
+}
+
+// ─── Entretien : jauges et progression ──────────────────────────────────────
+
+/// Barre de proportion (jauge, impact d'une tâche). `fraction` est bornée à
+/// [0, 1] ; un fond creux rend la partie vide lisible même sur un ton clair.
+pub fn meter(
+    ui: &mut Ui,
+    p: &Palette,
+    fraction: f32,
+    tone: Color32,
+    height: f32,
+) -> Response {
+    let w = ui.available_width();
+    meter_sized(ui, p, w, fraction, tone, height)
+}
+
+/// Barre de proportion de largeur imposée (usage en colonne étroite).
+pub fn meter_sized(
+    ui: &mut Ui,
+    p: &Palette,
+    width: f32,
+    fraction: f32,
+    tone: Color32,
+    height: f32,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let radius = CornerRadius::same((height * 0.5).round() as u8);
+    ui.painter()
+        .rect_filled(rect, radius, p.soft(tone).gamma_multiply(0.55));
+    let f = fraction.clamp(0.0, 1.0);
+    if f > 0.0 {
+        // Un segment toujours visible (2 px) évite une barre « vide » pour
+        // une valeur non nulle mais très faible.
+        let w = (rect.width() * f).max(2.0).min(rect.width());
+        let filled = egui::Rect::from_min_size(rect.min, Vec2::new(w, rect.height()));
+        ui.painter().rect_filled(filled, radius, tone);
+    }
+    resp
+}
+
+/// Jauge d'occupation d'un disque : partie utilisée sur fond libre, avec
+/// l'étiquette chiffrée au-dessus.
+pub fn disk_gauge(
+    ui: &mut Ui,
+    p: &Palette,
+    total: u64,
+    free: u64,
+    label: &str,
+) -> Response {
+    ui.label(RichText::new(label).size(text::SMALL).color(p.text_secondary));
+    let used = total.saturating_sub(free);
+    let ratio = if total > 0 {
+        used as f32 / total as f32
+    } else {
+        0.0
+    };
+    // Couleur d'alerte au-delà de 90 % : le rouge ne sert qu'à signaler.
+    let tone = if ratio >= 0.90 {
+        p.danger
+    } else if ratio >= 0.75 {
+        p.warning
+    } else {
+        p.accent
+    };
+    ui.add_space(4.0);
+    let resp = meter(ui, p, ratio, tone, 10.0);
+    // L'étiquette complète (déjà localisée) sert d'infobulle.
+    resp.on_hover_text(label.to_string())
+}
+
+/// État d'une étape du déroulé d'une séquence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepState {
+    Done,
+    Current,
+    Pending,
+    Failed,
+}
+
+/// Une étape de la chronologie : pastille (numéro, roue ou coche) reliée à la
+/// suivante par un filet vertical, puis le contenu fourni par l'appelant.
+/// Illustre explicitement « ce qui est fait » et « ce qui se passe ».
+pub fn timeline_step(
+    ui: &mut Ui,
+    p: &Palette,
+    state: StepState,
+    index: usize,
+    last: bool,
+    body: impl FnOnce(&mut Ui),
+) {
+    let dot_col = match state {
+        StepState::Done => p.success,
+        StepState::Current => p.accent,
+        StepState::Pending => p.border_strong,
+        StepState::Failed => p.danger,
+    };
+    ui.horizontal_top(|ui| {
+        let (col_rect, _) =
+            ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::hover());
+        let center = col_rect.center();
+        let painter = ui.painter();
+        if !last {
+            painter.line_segment(
+                [
+                    egui::pos2(center.x, col_rect.bottom() + 1.0),
+                    egui::pos2(center.x, col_rect.bottom() + 14.0),
+                ],
+                Stroke::new(1.0, p.border),
+            );
+        }
+        if state == StepState::Current {
+            painter.circle_stroke(center, 10.0, Stroke::new(1.5, p.soft(p.accent)));
+        }
+        painter.circle_filled(center, 9.0, p.soft(dot_col));
+        match state {
+            StepState::Done => {
+                let g = painter.layout_no_wrap(
+                    icons::CHECK.to_string(),
+                    FontId::new(12.0, egui::FontFamily::Name("Icon".into())),
+                    dot_col,
+                );
+                painter.galley(center - g.size() * 0.5, g, dot_col);
+            }
+            StepState::Failed => {
+                let g = painter.layout_no_wrap(
+                    icons::CLOSE.to_string(),
+                    FontId::new(12.0, egui::FontFamily::Name("Icon".into())),
+                    dot_col,
+                );
+                painter.galley(center - g.size() * 0.5, g, dot_col);
+            }
+            _ => {
+                let g = painter.layout_no_wrap(
+                    index.to_string(),
+                    FontId::new(11.0, egui::FontFamily::Name("Medium".into())),
+                    dot_col,
+                );
+                painter.galley(center - g.size() * 0.5, g, dot_col);
+            }
+        }
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+            if !last {
+                ui.add_space(6.0);
+            }
+        });
+    });
 }

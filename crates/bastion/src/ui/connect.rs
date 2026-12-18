@@ -126,6 +126,8 @@ fn local_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
                 app.phase = ConnPhase::Connecting;
                 let exe =
                     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("bastion"));
+                // Cible locale : aucun port SSH propre, on préserve 22.
+                app.ssh_port = 22;
                 app.worker.send(Job::ConnectLocal { app_exe: exe });
             }
         }
@@ -453,6 +455,8 @@ fn connect_ssh(app: &mut GuiApp) {
     } else {
         SshAuth::Password(form.password.clone())
     };
+    // Port d'administration à préserver si UFW est installé depuis Bastion.
+    app.ssh_port = port;
     let expected = app.cfg.known_fingerprint(&host, port);
     let params = SshParams {
         host,

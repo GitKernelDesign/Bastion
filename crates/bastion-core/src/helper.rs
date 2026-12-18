@@ -100,15 +100,20 @@ pub fn run_helper_server(socket: &Path, allowed_uid: u32, idle_timeout: std::tim
     );
 
     let deadline = Arc::new(std::sync::Mutex::new(std::time::Instant::now() + idle_timeout));
+    // Requêtes en cours : une commande longue (analyse ClamAV, `apt-get
+    // install`) ne doit pas être tuée par le délai d'inactivité.
+    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     loop {
-        // Arrêt après inactivité prolongée.
-        if std::time::Instant::now() > *deadline.lock().unwrap() {
+        // Arrêt après inactivité prolongée, jamais pendant une requête.
+        let expired = std::time::Instant::now() > *deadline.lock().unwrap();
+        if should_stop(expired, active.load(std::sync::atomic::Ordering::SeqCst)) {
             break;
         }
         match listener.accept() {
             Ok((stream, _)) => {
                 let deadline = deadline.clone();
+                let active = active.clone();
                 // Vérifie l'identité du pair (SO_PEERCRED).
                 let cred = nix::sys::socket::getsockopt(
                     &stream,
@@ -120,7 +125,7 @@ pub fn run_helper_server(socket: &Path, allowed_uid: u32, idle_timeout: std::tim
                 }
                 *deadline.lock().unwrap() = std::time::Instant::now() + idle_timeout;
                 std::thread::spawn(move || {
-                    let _ = serve_connection(stream);
+                    let _ = serve_connection(stream, &deadline, &active, idle_timeout);
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -136,7 +141,19 @@ pub fn run_helper_server(socket: &Path, allowed_uid: u32, idle_timeout: std::tim
     Ok(())
 }
 
-fn serve_connection(stream: UnixStream) -> std::io::Result<()> {
+/// Faut-il arrêter le serveur ? Seulement quand le délai est dépassé **et**
+/// qu'aucune requête n'est en cours (une installation dure des minutes).
+fn should_stop(expired: bool, active: usize) -> bool {
+    expired && active == 0
+}
+
+fn serve_connection(
+    stream: UnixStream,
+    deadline: &std::sync::Mutex<std::time::Instant>,
+    active: &std::sync::atomic::AtomicUsize,
+    idle_timeout: std::time::Duration,
+) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering;
     let mut writer = stream.try_clone()?;
     let reader = BufReader::new(stream);
     for line in reader.lines() {
@@ -144,6 +161,8 @@ fn serve_connection(stream: UnixStream) -> std::io::Result<()> {
         if line.trim().is_empty() {
             continue;
         }
+        // La commande peut durer : le décompte d'inactivité est suspendu.
+        active.fetch_add(1, Ordering::SeqCst);
         let resp = match serde_json::from_str::<HelperRequest>(&line) {
             Ok(req) => handle_request(&req),
             Err(e) => HelperResponse {
@@ -155,6 +174,8 @@ fn serve_connection(stream: UnixStream) -> std::io::Result<()> {
                 stderr: String::new(),
             },
         };
+        active.fetch_sub(1, Ordering::SeqCst);
+        *deadline.lock().unwrap() = std::time::Instant::now() + idle_timeout;
         let mut out = serde_json::to_string(&resp).map_err(std::io::Error::other)?;
         out.push('\n');
         writer.write_all(out.as_bytes())?;
@@ -199,6 +220,28 @@ fn handle_request(req: &HelperRequest) -> HelperResponse {
             code: -1,
             stdout: String::new(),
             stderr: String::new(),
+        };
+    }
+
+    // Programme symbolique : dépôt du fichier de politique, sans binaire.
+    if program == Program::JailPolicy {
+        return match crate::jail::write() {
+            Ok(()) => HelperResponse {
+                id: req.id,
+                ok: true,
+                error: None,
+                code: 0,
+                stdout: format!("{} installé", crate::jail::JAIL_PATH),
+                stderr: String::new(),
+            },
+            Err(msg) => HelperResponse {
+                id: req.id,
+                ok: true,
+                error: None,
+                code: 1,
+                stdout: String::new(),
+                stderr: msg,
+            },
         };
     }
 
@@ -325,6 +368,10 @@ impl Transport for HelperTransport {
 
     fn describe(&self) -> String {
         "Local (helper)".to_string()
+    }
+
+    fn is_local(&self) -> bool {
+        true
     }
 }
 
@@ -524,6 +571,16 @@ mod tests {
         let resp = handle_request(&req);
         assert!(!resp.ok);
         assert!(resp.error.unwrap().contains("non autorisé"));
+    }
+
+    /// Le serveur ne s'arrête jamais pendant une commande en cours : sans
+    /// cela, une installation APT de dix minutes serait tuée en plein vol.
+    #[test]
+    fn arret_seulement_au_repos() {
+        assert!(should_stop(true, 0));
+        assert!(!should_stop(true, 1));
+        assert!(!should_stop(false, 0));
+        assert!(!should_stop(false, 3));
     }
 
     #[test]

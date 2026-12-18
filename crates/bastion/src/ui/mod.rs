@@ -13,6 +13,7 @@ pub mod connect;
 pub mod fail2ban;
 pub mod firewall;
 pub mod journal;
+pub mod maintenance;
 pub mod settings;
 
 use crate::app::{ConnPhase, GuiApp, Screen};
@@ -22,13 +23,71 @@ use crate::theme::{space, text, Palette};
 use egui::{Align, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, StrokeKind};
 
 /// Hauteur de la barre supérieure.
-const TOPBAR_H: f32 = 54.0;
 /// Hauteur de la barre d'état.
 const STATUS_H: f32 = 26.0;
 /// Hauteur de la navigation basse (mode compact).
 const BOTTOM_NAV_H: f32 = 62.0;
 /// Largeur de la barre latérale (mode large).
 const SIDEBAR_W: f32 = 224.0;
+
+/// Bandeau « service absent » avec bouton d'installation, commun aux trois
+/// écrans qui dépendent d'un paquet (pare-feu, Fail2Ban, antivirus).
+///
+/// Retourne `true` quand le service manque sur la cible : l'écran s'arrête
+/// alors sur ce bandeau, ses cartes n'ayant aucun sens sans l'outil.
+pub fn install_banner(
+    app: &mut GuiApp,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    service: bastion_core::install::Service,
+) -> bool {
+    if !app.tools.missing(service) {
+        return false;
+    }
+    let t = app.tr;
+    let label = crate::app::service_label(service);
+    let title = t.svc_missing_title(label);
+    let running = app
+        .install
+        .map(|(s, at)| (crate::app::service_label(s), at.elapsed().as_secs()));
+    let mut clicked = false;
+    components::banner(
+        ui,
+        p,
+        p.warning,
+        icons::DOWNLOAD,
+        &title,
+        t.svc_missing_body,
+        |ui| {
+            ui.add_space(10.0);
+            match running {
+                Some((running_label, secs)) => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(14.0).color(p.accent));
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  {secs} s",
+                                t.svc_install_running(running_label)
+                            ))
+                            .size(text::SMALL)
+                            .color(p.text_secondary),
+                        );
+                    });
+                }
+                None => {
+                    let btn = format!("{}  {}", icons::DOWNLOAD, t.svc_install_btn);
+                    if components::primary_button(ui, p, &btn).clicked() {
+                        clicked = true;
+                    }
+                }
+            }
+        },
+    );
+    if clicked {
+        app.install_request(service);
+    }
+    true
+}
 
 /// Marge basse à réserver aux notifications pour ne rien recouvrir.
 pub fn toast_inset(compact: bool) -> f32 {
@@ -44,7 +103,6 @@ pub fn render(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
     // Mobile-first : la disposition se décide à chaque frame selon la
     // largeur réelle de la fenêtre.
     let compact = components::is_compact(ui.ctx().input(|i| i.viewport_rect().width()));
-    topbar(app, ui, p, compact);
 
     if compact {
         // La navigation basse est appelée en premier : le premier panneau
@@ -80,6 +138,7 @@ pub fn render(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
                         Screen::Firewall => firewall::render(app, ui, p),
                         Screen::Fail2Ban => fail2ban::render(app, ui, p),
                         Screen::Antivirus => clamav::render(app, ui, p),
+                        Screen::Maintenance => maintenance::render(app, ui, p),
                         Screen::Journal => journal::render(app, ui, p),
                         Screen::Settings => settings::render(app, ui, p),
                     }
@@ -88,25 +147,31 @@ pub fn render(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
         });
 }
 
-/// Titre et sous-titre de l'écran courant.
-pub fn screen_titles(t: &crate::i18n::Tr, screen: Screen) -> (&'static str, &'static str) {
+/// Titre et sous-titre de l'écran courant. L'écran Entretien possède ses
+/// propres chaînes (bloc [`crate::i18n::MaintTr`]).
+pub fn screen_titles(app: &GuiApp, screen: Screen) -> (&'static str, &'static str) {
+    let t = app.tr;
+    let m = app.maint_tr;
     match screen {
         Screen::Connect => (t.nav_connect, t.connect_subtitle),
         Screen::Firewall => (t.nav_firewall, t.fw_subtitle),
         Screen::Fail2Ban => (t.nav_fail2ban, t.f2b_subtitle),
         Screen::Antivirus => (t.nav_clamav, t.clam_subtitle),
+        Screen::Maintenance => (m.nav_maint, m.subtitle),
         Screen::Journal => (t.nav_journal, t.journal_subtitle),
         Screen::Settings => (t.nav_settings, t.settings_subtitle),
     }
 }
 
 /// Écrans de navigation (partagés entre la barre latérale et la barre basse).
-pub fn nav_entries(t: &crate::i18n::Tr) -> [(Screen, &'static str, &'static str); 6] {
+pub fn nav_entries(app: &GuiApp) -> [(Screen, &'static str, &'static str); 7] {
+    let t = app.tr;
     [
         (Screen::Connect, icons::LOGIN, t.nav_connect),
         (Screen::Firewall, icons::SECURITY, t.nav_firewall),
         (Screen::Fail2Ban, icons::BAN, t.nav_fail2ban),
         (Screen::Antivirus, icons::GPP_GOOD, t.nav_clamav),
+        (Screen::Maintenance, icons::CLEANING, app.maint_tr.nav_maint),
         (Screen::Journal, icons::HISTORY, t.nav_journal),
         (Screen::Settings, icons::SETTINGS, t.nav_settings),
     ]
@@ -132,191 +197,9 @@ fn nav_badge(app: &GuiApp, screen: Screen) -> Option<String> {
     }
 }
 
-// ─── Barre supérieure ────────────────────────────────────────────────────────
-fn topbar(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette, compact: bool) {
-    let t = app.tr;
-    egui::Panel::top("topbar")
-        .exact_size(TOPBAR_H)
-        .frame(egui::Frame::NONE.fill(p.bg_alt).inner_margin(Margin {
-            left: if compact { 12 } else { 18 },
-            right: if compact { 10 } else { 16 },
-            top: 8,
-            bottom: 8,
-        }))
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                if compact {
-                    ui.add(egui::Image::new(&app.logo).max_size(egui::vec2(24.0, 24.0)));
-                    ui.label(
-                        RichText::new("Bastion")
-                            .size(15.0)
-                            .family(egui::FontFamily::Name("SemiBold".into())),
-                    );
-                    ui.add_space(2.0);
-                }
-
-                // Chip de cible : cliquable, mène à l'écran Connexion.
-                let (color, icon, label) = match app.phase {
-                    ConnPhase::Connected => (
-                        if app.conn_desc.starts_with("SSH") {
-                            p.accent
-                        } else {
-                            p.success
-                        },
-                        icons::GPP_GOOD,
-                        app.conn_desc.clone(),
-                    ),
-                    ConnPhase::Connecting => (
-                        p.warning,
-                        icons::GPP_MAYBE,
-                        t.status_connecting.to_string(),
-                    ),
-                    ConnPhase::Disconnected => (
-                        p.text_secondary,
-                        icons::GPP_BAD,
-                        t.status_disconnected.to_string(),
-                    ),
-                };
-                let max = if compact { 20 } else { 42 };
-                connection_chip(ui, p, color, icon, &components::ellipsize(&label, max), &label)
-                    .clicked()
-                    .then(|| app.screen = Screen::Connect);
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
-                    // Menu d'actions globales.
-                    let more = components::icon_button(ui, p, icons::MORE_VERT, t.more_actions);
-                    egui::Popup::menu(&more).show(|ui| {
-                        ui.set_min_width(210.0);
-                        if ui
-                            .button(format!("{}  {}", icons::HISTORY, t.nav_journal))
-                            .clicked()
-                        {
-                            app.screen = Screen::Journal;
-                            ui.close();
-                        }
-                        if ui
-                            .button(format!("{}  {}", icons::SETTINGS, t.nav_settings))
-                            .clicked()
-                        {
-                            app.screen = Screen::Settings;
-                            ui.close();
-                        }
-                        ui.separator();
-                        let mut auto = app.cfg.auto_refresh;
-                        if ui.checkbox(&mut auto, t.topbar_auto).changed() {
-                            app.cfg.auto_refresh = auto;
-                            app.cfg.save();
-                        }
-                        if app.phase == ConnPhase::Connected {
-                            ui.separator();
-                            if ui
-                                .button(format!("{}  {}", icons::LOGOUT, t.disconnect_btn))
-                                .clicked()
-                            {
-                                app.expect_disconnect = true;
-                                app.worker.send(crate::worker::Job::Disconnect);
-                            }
-                        }
-                    });
-
-                    let refreshing = app.is_refreshing();
-                    let enabled = app.phase == ConnPhase::Connected && !refreshing;
-                    let btn = egui::Button::new(
-                        icons::icon_sz(
-                            icons::REFRESH,
-                            16.0,
-                            if enabled { p.text } else { p.text_secondary },
-                        )
-                        .family(egui::FontFamily::Name("Icon".into())),
-                    )
-                    .frame(false)
-                    .min_size(egui::vec2(30.0, 30.0));
-                    if ui
-                        .add_enabled(enabled, btn)
-                        .on_hover_text(t.tooltip_refresh)
-                        .clicked()
-                    {
-                        app.refresh_all();
-                    }
-                    // Indicateur d'actualisation automatique (interrupteur
-                    // compact, sans libellé, en mode large uniquement).
-                    if !compact && app.phase == ConnPhase::Connected {
-                        let mut auto = app.cfg.auto_refresh;
-                        if ui
-                            .selectable_label(auto, RichText::new(t.topbar_auto).size(text::MICRO))
-                            .on_hover_text(t.tooltip_auto)
-                            .clicked()
-                        {
-                            auto = !auto;
-                            app.cfg.auto_refresh = auto;
-                            app.cfg.save();
-                        }
-                    }
-                });
-            });
-        });
-}
-
-/// Pastille de cible : point d'état + libellé + chevron.
-fn connection_chip(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    color: Color32,
-    icon: &str,
-    label: &str,
-    full: &str,
-) -> egui::Response {
-    let font = FontId::new(text::SMALL, egui::FontFamily::Name("Medium".into()));
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, p.text);
-    let w = 8.0 + 18.0 + 6.0 + galley.size().x + 18.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 32.0), Sense::click());
-    let fill = if resp.hovered() { p.card_hover } else { p.card };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(16),
-        fill,
-        Stroke::new(1.0, p.border),
-        StrokeKind::Inside,
-    );
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 17.0, rect.center().y),
-        egui::vec2(16.0, 16.0),
-    );
-    ui.painter()
-        .circle_filled(icon_rect.center(), 8.0, p.soft(color));
-    let g = ui.painter().layout_no_wrap(
-        icon.to_string(),
-        FontId::new(12.0, egui::FontFamily::Name("Icon".into())),
-        color,
-    );
-    ui.painter()
-        .galley(icon_rect.center() - g.size() * 0.5, g, color);
-    ui.painter().galley(
-        egui::pos2(rect.left() + 32.0, rect.center().y - galley.size().y * 0.5),
-        galley,
-        p.text,
-    );
-    let chevron = ui.painter().layout_no_wrap(
-        icons::CHEVRON_RIGHT.to_string(),
-        FontId::new(13.0, egui::FontFamily::Name("Icon".into())),
-        p.text_secondary,
-    );
-    let chevron_pos = egui::pos2(
-        rect.right() - 14.0,
-        rect.center().y - chevron.size().y * 0.5,
-    );
-    ui.painter()
-        .galley(chevron_pos, chevron, p.text_secondary);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, full));
-    resp.on_hover_text(full)
-}
-
 // ─── Titre d'écran ───────────────────────────────────────────────────────────
 fn header(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette, compact: bool) {
-    let (title, sub) = screen_titles(app.tr, app.screen);
+    let (title, sub) = screen_titles(app, app.screen);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(
@@ -371,15 +254,15 @@ fn sidebar(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
             });
             ui.add_space(space::L);
 
-            let entries = nav_entries(t);
+            let entries = nav_entries(app);
             let badges = nav_badges(app);
             components::section(ui, p, t.nav_section_admin);
             ui.add_space(4.0);
-            nav_list_badged(ui, p, &entries[..4], &mut app.screen, &badges[..4]);
+            nav_list_badged(ui, p, &entries[..5], &mut app.screen, &badges[..5]);
             ui.add_space(space::M);
             components::section(ui, p, t.nav_section_follow);
             ui.add_space(4.0);
-            nav_list_badged(ui, p, &entries[4..5], &mut app.screen, &badges[4..5]);
+            nav_list_badged(ui, p, &entries[5..6], &mut app.screen, &badges[5..6]);
 
             // Réglages ancrés au-dessus du pied de barre.
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -388,7 +271,7 @@ fn sidebar(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
                 ui.add_space(space::S);
                 components::hairline(ui, p);
                 ui.add_space(space::S);
-                nav_list_badged(ui, p, &entries[5..], &mut app.screen, &badges[5..]);
+                nav_list_badged(ui, p, &entries[6..], &mut app.screen, &badges[6..]);
             });
         });
 }
@@ -409,45 +292,21 @@ fn session_footer(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
         )
         .on_hover_text(txt);
     });
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(concat!("Bastion v", env!("CARGO_PKG_VERSION")))
-                .size(10.0)
-                .color(p.text_secondary),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if app.phase == ConnPhase::Connected {
-                // Deux points : outils détectés (plein) ou non (creux).
-                let mut probe_resp = None;
-                for probe in [&app.probe.1, &app.probe.0] {
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(7.0, 7.0), Sense::hover());
-                    if probe.is_some() {
-                        ui.painter().circle_filled(rect.center(), 3.0, p.success);
-                    } else {
-                        ui.painter().circle_stroke(
-                            rect.center(),
-                            3.0,
-                            Stroke::new(1.0, p.border_strong),
-                        );
-                    }
-                    probe_resp = Some(resp);
-                }
-                if let Some(resp) = probe_resp {
-                    resp.on_hover_text(t.tools_label);
-                }
-            }
-        });
-    });
+    ui.label(
+        RichText::new(concat!("Bastion v", env!("CARGO_PKG_VERSION")))
+            .size(10.0)
+            .color(p.text_secondary),
+    );
 }
 
-/// Compteurs des six destinations, dans l'ordre de `nav_entries`.
-fn nav_badges(app: &GuiApp) -> [Option<String>; 6] {
+/// Compteurs des sept destinations, dans l'ordre de `nav_entries`.
+fn nav_badges(app: &GuiApp) -> [Option<String>; 7] {
     [
         nav_badge(app, Screen::Connect),
         nav_badge(app, Screen::Firewall),
         nav_badge(app, Screen::Fail2Ban),
         nav_badge(app, Screen::Antivirus),
+        nav_badge(app, Screen::Maintenance),
         nav_badge(app, Screen::Journal),
         nav_badge(app, Screen::Settings),
     ]
@@ -604,7 +463,7 @@ fn statusbar(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette, compact: bool) {
 /// Barre de navigation basse d'écran (icône + libellé), visible en fenêtre
 /// étroite à la place de la barre latérale.
 fn bottom_nav(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
-    let entries = nav_entries(app.tr);
+    let entries = nav_entries(app);
     egui::Panel::bottom("bottomnav")
         .exact_size(BOTTOM_NAV_H)
         .frame(egui::Frame::NONE.fill(p.bg_alt).inner_margin(Margin {
@@ -716,7 +575,7 @@ fn nav_list(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::ThemeKind;
 
@@ -833,7 +692,10 @@ mod tests {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx);
         let p = Palette::new(ThemeKind::Dark);
-        let entries = nav_entries(crate::i18n::tr(crate::i18n::Lang::Fr));
+        let ctx0 = egui::Context::default();
+        crate::fonts::install(&ctx0);
+        let app = GuiApp::build(&ctx0, crate::config::AppConfig::default(), crate::worker::WorkerHandle::inert());
+        let entries = nav_entries(&app);
         for w in [360.0, 480.0, 719.9] {
             assert!(crate::components::is_compact(w), "{w} px doit être compact");
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 640.0));
@@ -857,7 +719,7 @@ mod tests {
             let mut output = ctx.end_pass();
             output.textures_delta.clear();
 
-            assert_eq!(rects.len(), 6, "6 items attendus (largeur {w})");
+            assert_eq!(rects.len(), 7, "7 items attendus (largeur {w})");
             for r in &rects {
                 assert!(
                     r.left() >= -1.0 && r.right() <= screen.width() + 1.0,
@@ -880,15 +742,292 @@ mod tests {
         }
     }
 
-    /// Aucune forme peinte ne doit dépasser l'écran, ni dans la barre
-    /// supérieure (libellés longs), ni dans la navigation basse.
-    #[test]
-    fn libelles_coupes_dans_la_barre_superieure() {
-        // Les libellés de cible peuvent être longs en SSH : la pastille est
-        // réduite avant peinture, donc sa largeur reste bornée.
-        assert!(components::ellipsize("user@serveur-de-production.example.org", 20)
-            .chars()
-            .count()
-            <= 21);
+    // ── Audit géométrique de tous les écrans ─────────────────────────────
+    //
+    // Deux familles de défauts sont recherchées, à toute taille de fenêtre :
+    // 1. une forme peinte sort de la fenêtre (débordement horizontal ou
+    //    vertical, texte coupé par le bord) ;
+    // 2. deux textes se chevauchent (illisible), ce qui trahit une mise en
+    //    page qui ne tient pas — le cas typique d'un libellé posé sur un
+    //    autre faute de place.
+
+    /// Tailles balayées : téléphone, fenêtre compacte, bascule 720 px,
+    /// bureau, grand écran.
+    const AUDIT_SIZES: &[(f32, f32)] = &[
+        (360.0, 640.0),
+        (360.0, 780.0),
+        (480.0, 900.0),
+        (620.0, 900.0),
+        (719.0, 820.0),
+        (720.0, 820.0),
+        (900.0, 760.0),
+        (1180.0, 860.0),
+        (1600.0, 1000.0),
+    ];
+
+    /// Boîte réellement occupée par les glyphes d'un texte.
+    ///
+    /// `galley.size()` ne convient pas : dans une mise en page alignée à
+    /// droite (ou justifiée), la galley est plus large que son texte et
+    /// [0, largeur] ne correspond pas aux pixels peints.
+    fn glyph_bounds(t: &egui::epaint::TextShape) -> Option<egui::Rect> {
+        let mut min = egui::Pos2::new(f32::INFINITY, f32::INFINITY);
+        let mut max = egui::Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for row in &t.galley.rows {
+            for g in &row.glyphs {
+                // La boîte d'un glyphe est sa ligne complète ; l'encre est
+                // plus courte et centrée dedans. C'est elle qui se voit.
+                let pad = ((g.line_height - g.font_height) * 0.5).max(0.0);
+                let r = egui::Rect::from_min_size(
+                    t.pos + g.pos.to_vec2() + egui::vec2(0.0, pad),
+                    egui::vec2(g.advance_width, g.font_height),
+                );
+                min = min.min(r.min);
+                max = max.max(r.max);
+            }
+        }
+        (min.x.is_finite() && max.x > min.x).then(|| egui::Rect::from_min_max(min, max))
     }
+
+    /// Rend un écran deux fois (la seconde passe est la bonne : egui
+    /// dimensionne ses zones à la première) et retourne les défauts trouvés.
+    fn audit_screen(
+        screen: Screen,
+        w: f32,
+        h: f32,
+        setup: impl Fn(&mut GuiApp),
+    ) -> Vec<String> {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let mut app = crate::snapshots::sample_app(&ctx, crate::i18n::Lang::Fr, ThemeKind::Light);
+        app.screen = screen;
+        setup(&mut app);
+
+        let frame = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+        let mut problems: Vec<String> = Vec::new();
+        for pass in 0..2 {
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(frame),
+                time: Some(1.0),
+                ..Default::default()
+            });
+            ctx.root_ui(|ui| app.frame(ui));
+            let mut output = ctx.end_pass();
+            output.textures_delta.clear();
+            if pass == 0 {
+                continue;
+            }
+
+            problems.extend(detect(&output.shapes, w, h, &format!("{screen:?} {w}×{h}")));
+        }
+        problems
+    }
+
+    /// Défauts de mise en page d'une liste de formes : débordement
+    /// horizontal et textes posés l'un sur l'autre *sur la même ligne*.
+    ///
+    /// Réutilisé tel quel pour auditer une fenêtre modale seule (sans l'écran
+    /// dessous, qui la recouvre volontairement).
+    pub(crate) fn detect(
+        shapes: &[egui::epaint::ClippedShape],
+        w: f32,
+        _h: f32,
+        tag: &str,
+    ) -> Vec<String> {
+        let mut problems: Vec<String> = Vec::new();
+        let mut texts: Vec<(egui::Rect, String)> = Vec::new();
+        for cs in shapes {
+            let clipped = cs.shape.visual_bounding_rect().intersect(cs.clip_rect);
+            if clipped.is_positive() && (clipped.left() < -1.0 || clipped.right() > w + 1.0) {
+                problems.push(format!(
+                    "{tag} : forme hors largeur ({:?})",
+                    clipped
+                ));
+            }
+            if let egui::Shape::Text(t) = &cs.shape {
+                if let Some(rect) = glyph_bounds(t) {
+                    let rect = rect.intersect(cs.clip_rect);
+                    let txt = t.galley.text().trim().to_string();
+                    // Les icônes (glyphe unique de la zone à usage privé)
+                    // ont une hauteur de ligne bien supérieure à leur
+                    // dessin : les comparer aux libellés produirait des
+                    // faux positifs, pas des chevauchements réels.
+                    let is_icon = txt.chars().count() == 1
+                        && txt
+                            .chars()
+                            .next()
+                            .is_some_and(|c| ('\u{e000}'..='\u{f8ff}').contains(&c));
+                    if !is_icon && !txt.is_empty() && rect.width() > 0.5 && rect.height() > 0.5 {
+                        texts.push((rect, txt));
+                    }
+                }
+            }
+        }
+        for i in 0..texts.len() {
+            for j in (i + 1)..texts.len() {
+                let (a, b) = (texts[i].0, texts[j].0);
+                // Deux textes empilés partagent leurs boîtes de ligne
+                // (ascendantes/descendantes) sans jamais se recouvrir à
+                // l'écran : seul un choc *sur la même ligne* est un vrai
+                // défaut de mise en page.
+                let same_line =
+                    (a.center().y - b.center().y).abs() < 0.5 * (a.height() + b.height()) * 0.5;
+                let inter = a.intersect(b);
+                let area = inter.width().max(0.0) * inter.height().max(0.0);
+                if same_line && area > 6.0 {
+                    problems.push(format!(
+                        "{tag} : textes superposés « {} » et « {} » ({:.0} px²)",
+                        texts[i].1.trim(),
+                        texts[j].1.trim(),
+                        area
+                    ));
+                }
+            }
+        }
+        problems
+    }
+
+    /// Tous les écrans, toutes les tailles : aucun débordement, aucun texte
+    /// posé sur un autre. C'est le garde-fou global de la mise en page.
+    #[test]
+    fn aucun_chevauchement_sur_tous_les_ecrans() {
+        let screens = [
+            Screen::Connect,
+            Screen::Firewall,
+            Screen::Fail2Ban,
+            Screen::Antivirus,
+            Screen::Maintenance,
+            Screen::Journal,
+            Screen::Settings,
+        ];
+        let mut problems: Vec<String> = Vec::new();
+        for screen in screens {
+            for (w, h) in AUDIT_SIZES {
+                problems.extend(audit_screen(screen, *w, *h, |_| {}));
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "{} défaut(s) de mise en page :\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    }
+
+    /// Les écrans dépendant d'un paquet, dans l'état « outil absent ».
+    #[test]
+    fn bandeau_absent_tient_partout() {
+        use bastion_core::install::{Service, ToolStatus};
+        let cases = [
+            (Screen::Firewall, Service::Ufw),
+            (Screen::Fail2Ban, Service::Fail2ban),
+            (Screen::Antivirus, Service::Clamav),
+        ];
+        let mut problems = Vec::new();
+        for (screen, service) in cases {
+            for (w, h) in AUDIT_SIZES {
+                problems.extend(audit_screen(screen, *w, *h, |app| {
+                    app.tools.set(service, ToolStatus::Missing);
+                }));
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "{} défaut(s) :\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    }
+
+    /// Les trois écrans dépendant d'un paquet proposent l'installation quand
+    /// l'outil manque, et le bandeau tient dans la fenêtre.
+    #[test]
+    fn bandeau_d_installation_dans_la_fenetre() {
+        use bastion_core::install::{Service, ToolStatus};
+
+        for (screen, service) in [
+            (Screen::Firewall, Service::Ufw),
+            (Screen::Fail2Ban, Service::Fail2ban),
+            (Screen::Antivirus, Service::Clamav),
+        ] {
+            for (w, h) in [(360.0, 780.0), (620.0, 900.0), (1180.0, 860.0)] {
+                let ctx = egui::Context::default();
+                crate::fonts::install(&ctx);
+                let cfg = crate::config::AppConfig {
+                    theme: ThemeKind::Light,
+                    auto_refresh: false,
+                    ..Default::default()
+                };
+                let mut app = GuiApp::build(&ctx, cfg, crate::worker::WorkerHandle::inert());
+                app.phase = ConnPhase::Connected;
+                app.conn_desc = "SSH vps.exemple.org".into();
+                app.screen = screen;
+                app.tools.set(service, ToolStatus::Missing);
+
+                // Le bandeau est bien celui de l'écran concerné.
+                let mut shown = false;
+                let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+                for _ in 0..2 {
+                    ctx.begin_pass(egui::RawInput {
+                        screen_rect: Some(screen_rect),
+                        time: Some(1.0),
+                        ..Default::default()
+                    });
+                    ctx.root_ui(|ui| {
+                        shown = install_banner(&mut app, ui, &Palette::new(ThemeKind::Light), service);
+                        app.frame(ui);
+                    });
+                    let mut output = ctx.end_pass();
+                    output.textures_delta.clear();
+                    for cs in &output.shapes {
+                        let r = cs.shape.visual_bounding_rect();
+                        if !r.is_finite() {
+                            continue;
+                        }
+                        assert!(
+                            r.left() >= -1.0 && r.right() <= w + 1.0,
+                            "forme hors largeur ({:?}, {w}×{h}) : {r:?}",
+                            screen
+                        );
+                    }
+                }
+                assert!(shown, "bandeau absent pour {service:?} en {w}×{h}");
+                assert!(
+                    app.modal.is_none(),
+                    "le bandeau ne doit pas ouvrir de modale sans clic"
+                );
+            }
+        }
+    }
+
+    /// Un outil présent ne déclenche aucun bandeau : l'écran garde ses cartes.
+    #[test]
+    fn pas_de_bandeau_quand_l_outil_est_installe() {
+        use bastion_core::install::{Service, ToolStatus};
+
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let cfg = crate::config::AppConfig {
+            auto_refresh: false,
+            ..Default::default()
+        };
+        let mut app = GuiApp::build(&ctx, cfg, crate::worker::WorkerHandle::inert());
+        app.phase = ConnPhase::Connected;
+        app.tools.set(Service::Ufw, ToolStatus::Installed("ufw 0.36.2".into()));
+        let p = Palette::new(ThemeKind::Light);
+        let mut shown = None;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(620.0, 900.0));
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(1.0),
+            ..Default::default()
+        });
+        ctx.root_ui(|ui| {
+            shown = Some(install_banner(&mut app, ui, &p, Service::Ufw));
+        });
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+        assert_eq!(shown, Some(false));
+    }
+
 }

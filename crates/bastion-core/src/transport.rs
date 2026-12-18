@@ -6,12 +6,25 @@ use crate::exec::{ensure_whitelisted, CommandSpec, Program};
 use async_trait::async_trait;
 
 /// Délai d'attente d'une commande selon le programme. Les analyses
-/// antivirus peuvent parcourir des dizaines de milliers de fichiers :
-/// elles disposent de plusieurs heures ; tout le reste reste borné
-/// court (commande bloquée, connexion perdue…).
+/// antivirus peuvent parcourir des dizaines de milliers de fichiers : elles
+/// disposent de plusieurs heures. Les opérations d'entretien (paquets,
+/// conteneurs, journaux) durent légitimement plusieurs minutes ; tout le
+/// reste reste borné court (commande bloquée, connexion perdue…).
 pub fn command_timeout(program: &Program) -> std::time::Duration {
     match program {
         Program::Clamscan | Program::Clamdscan => std::time::Duration::from_secs(4 * 3600),
+        // APT réécrit des centaines de fichiers, apt-get autoremove peut
+        // reconstruire des initramfs : quinze minutes sont raisonnables.
+        Program::AptGet => std::time::Duration::from_secs(15 * 60),
+        // Nettoyage de /tmp et /var/tmp piloté par tmpfiles.d.
+        Program::SystemdTmpfiles => std::time::Duration::from_secs(10 * 60),
+        // Compressions de journaux : mesure et purge.
+        Program::Journalctl => std::time::Duration::from_secs(5 * 60),
+        Program::Snap => std::time::Duration::from_secs(5 * 60),
+        Program::Flatpak => std::time::Duration::from_secs(10 * 60),
+        Program::Docker => std::time::Duration::from_secs(10 * 60),
+        // Mesures locales : `du` peut parcourir un cache volumineux.
+        Program::Du => std::time::Duration::from_secs(2 * 60),
         _ => std::time::Duration::from_secs(60),
     }
 }
@@ -40,6 +53,13 @@ pub trait Transport: Send + Sync {
 
     /// Description affichée dans la barre supérieure.
     fn describe(&self) -> String;
+
+    /// La cible est-elle cette machine ? Les opérations de configuration
+    /// système (politique Fail2Ban) y sont réservées : elles ne traversent
+    /// jamais le réseau.
+    fn is_local(&self) -> bool {
+        false
+    }
 }
 
 /// Exécute une spec et exige un code nul. En cas d'échec, le message système
@@ -102,5 +122,15 @@ mod tests {
         );
         assert_eq!(command_timeout(&Program::Ufw), std::time::Duration::from_secs(60));
         assert_eq!(command_timeout(&Program::Systemctl), std::time::Duration::from_secs(60));
+        // Entretien : les opérations longues ont un délai dédié, les mesures
+        // restent bornées plus court.
+        assert_eq!(command_timeout(&Program::AptGet), std::time::Duration::from_secs(900));
+        assert_eq!(
+            command_timeout(&Program::SystemdTmpfiles),
+            std::time::Duration::from_secs(600)
+        );
+        assert_eq!(command_timeout(&Program::Docker), std::time::Duration::from_secs(600));
+        assert_eq!(command_timeout(&Program::Du), std::time::Duration::from_secs(120));
+        assert_eq!(command_timeout(&Program::Df), std::time::Duration::from_secs(60));
     }
 }

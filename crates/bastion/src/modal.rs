@@ -57,6 +57,9 @@ pub fn render(app: &mut GuiApp, ctx: &egui::Context, p: &Palette, modal: Modal) 
             let title = data.title.clone();
             let body = data.body.clone();
             let confirm_label = data.confirm_label.clone();
+            // Une installation n'est pas une action destructrice : bouton
+            // d'accent plutôt que rouge.
+            let constructive = matches!(data.kind, ConfirmKind::Install { .. });
             let view = show_modal(ctx, p, "confirm", &title, 440.0, |ui| {
                 ui.label(RichText::new(body).size(crate::theme::text::BODY));
                 ui.add_space(18.0);
@@ -65,7 +68,12 @@ pub fn render(app: &mut GuiApp, ctx: &egui::Context, p: &Palette, modal: Modal) 
                         close = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if components::danger_button(ui, p, &confirm_label).clicked() {
+                        let clicked = if constructive {
+                            components::primary_button(ui, p, &confirm_label).clicked()
+                        } else {
+                            components::danger_button(ui, p, &confirm_label).clicked()
+                        };
+                        if clicked {
                             apply_confirm(app, &data.kind);
                             close = true;
                         }
@@ -276,6 +284,9 @@ fn apply_confirm(app: &mut GuiApp, kind: &ConfirmKind) {
             Pending::UfwService(ServiceAction::Restart),
             Op::UfwServiceAction { action: ServiceAction::Restart },
         ),
+        ConfirmKind::MaintSelection { items } => app.maint_start_items(items.clone()),
+        ConfirmKind::Install { service } => app.install_start(*service),
+        ConfirmKind::F2bPolicy => app.f2b_policy_apply(),
         ConfirmKind::StopClamav { unit } => app.send_op(
             Pending::ClamService {
                 unit: unit.clone(),

@@ -20,6 +20,27 @@ pub enum Program {
     Journalctl,
     Clamscan,
     Clamdscan,
+    // ── Entretien (nettoyage de routine d'un système Debian) ──────────────
+    /// Gestionnaire de paquets : seules quelques sous-commandes de
+    /// nettoyage sont autorisées (voir [`validate_apt_get`]).
+    AptGet,
+    /// Nettoyage des fichiers temporaires selon `/etc/tmpfiles.d`.
+    SystemdTmpfiles,
+    /// Interrogation des paquets installés (noyaux).
+    DpkgQuery,
+    /// Mesure d'occupation (`du -sk`) sur une liste close de chemins.
+    Du,
+    /// Espace disque (`df -B1`) de la racine.
+    Df,
+    /// Version du noyau en cours (`uname -r`).
+    Uname,
+    Snap,
+    Flatpak,
+    Docker,
+    /// Programme *symbolique* : aucune exécution, seulement le dépôt du
+    /// fichier de politique Fail2Ban figé (voir [`crate::jail`]). Le seul
+    /// argument accepté est l'absence d'argument.
+    JailPolicy,
 }
 
 impl Program {
@@ -31,6 +52,16 @@ impl Program {
             Program::Journalctl => "journalctl",
             Program::Clamscan => "clamscan",
             Program::Clamdscan => "clamdscan",
+            Program::AptGet => "apt-get",
+            Program::SystemdTmpfiles => "systemd-tmpfiles",
+            Program::DpkgQuery => "dpkg-query",
+            Program::Du => "du",
+            Program::Df => "df",
+            Program::Uname => "uname",
+            Program::Snap => "snap",
+            Program::Flatpak => "flatpak",
+            Program::Docker => "docker",
+            Program::JailPolicy => "bastion-jail-policy",
         }
     }
 
@@ -42,6 +73,16 @@ impl Program {
             "journalctl" => Some(Program::Journalctl),
             "clamscan" => Some(Program::Clamscan),
             "clamdscan" => Some(Program::Clamdscan),
+            "apt-get" => Some(Program::AptGet),
+            "systemd-tmpfiles" => Some(Program::SystemdTmpfiles),
+            "dpkg-query" => Some(Program::DpkgQuery),
+            "du" => Some(Program::Du),
+            "df" => Some(Program::Df),
+            "uname" => Some(Program::Uname),
+            "snap" => Some(Program::Snap),
+            "flatpak" => Some(Program::Flatpak),
+            "docker" => Some(Program::Docker),
+            "bastion-jail-policy" => Some(Program::JailPolicy),
             _ => None,
         }
     }
@@ -141,6 +182,211 @@ pub fn validate(spec: &CommandSpec) -> Result<(), String> {
         Program::Journalctl => validate_journalctl(&spec.args),
         Program::Clamscan => validate_clamscan(&spec.args),
         Program::Clamdscan => validate_clamdscan(&spec.args),
+        Program::AptGet => validate_apt_get(&spec.args),
+        Program::SystemdTmpfiles => validate_systemd_tmpfiles(&spec.args),
+        Program::DpkgQuery => validate_dpkg_query(&spec.args),
+        Program::Du => validate_du(&spec.args),
+        Program::Df => validate_df(&spec.args),
+        Program::Uname => validate_uname(&spec.args),
+        Program::Snap => validate_snap(&spec.args),
+        Program::Flatpak => validate_flatpak(&spec.args),
+        Program::Docker => validate_docker(&spec.args),
+        Program::JailPolicy => validate_jail_policy(&spec.args),
+    }
+}
+
+// ─── Entretien : sous-ensembles fermés ──────────────────────────────────────
+//
+// Principe : chaque programme d'entretien n'accepte qu'une liste *explicite*
+// de formes d'arguments. Aucun chemin, nom de paquet ou option ne vient de
+// l'interface sans être validé ici — le helper root réapplique ce contrôle
+// avant exécution.
+
+/// Chemins dont `du -sk` peut mesurer l'occupation : liste close, connue à
+/// la compilation. Aucun chemin fourni par l'utilisateur n'entre ici.
+pub const DU_PATHS: &[&str] = &[
+    "/var/cache/apt/archives",
+    "/var/cache",
+    "/tmp",
+    "/var/tmp",
+    "/var/log",
+];
+
+/// Paquet noyau supprimable : `linux-image-<version>` ou
+/// `linux-headers-<version>`, la version commençant par un chiffre. Refuse
+/// les métapaquets (`linux-image-amd64`), les motifs (`*`) et toute option.
+fn is_kernel_package(p: &str) -> bool {
+    let Some(rest) = p
+        .strip_prefix("linux-image-")
+        .or_else(|| p.strip_prefix("linux-headers-"))
+    else {
+        return false;
+    };
+    if rest.is_empty() || rest.len() > 64 {
+        return false;
+    }
+    let starts_with_digit = rest.starts_with(|c: char| c.is_ascii_digit());
+    starts_with_digit
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".+~:-".contains(c))
+}
+
+/// Jeux de paquets que Bastion sait installer, dans cet ordre exact.
+/// Liste close : aucun nom de paquet ne vient de l'interface, et rien
+/// d'autre ne peut être installé par le helper.
+pub const INSTALL_SETS: &[&[&str]] = &[
+    &["ufw"],
+    &["fail2ban"],
+    &["clamav", "clamav-daemon", "clamav-freshclam"],
+];
+
+fn is_install_set(pkgs: &[&str]) -> bool {
+    INSTALL_SETS.contains(&pkgs)
+}
+
+/// `apt-get` : cache, orphelins, simulation, purge de noyaux identifiés,
+/// rafraîchissement des listes et installation des seuls services gérés par
+/// Bastion ([`INSTALL_SETS`]). Rien d'autre (pas de `-o`, pas de `upgrade`,
+/// pas de nom de paquet libre).
+fn validate_apt_get(args: &[String]) -> Result<(), String> {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match a.as_slice() {
+        ["--version"] | ["autoclean"] | ["clean"] | ["update"] => Ok(()),
+        ["install", "-y", "--no-install-recommends", pkgs @ ..] => {
+            if is_install_set(pkgs) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "paquets non autorisés à l'installation : « {} »",
+                    pkgs.join(" ")
+                ))
+            }
+        }
+        ["autoremove", "-y"] | ["autoremove", "--purge", "-y"] => Ok(()),
+        ["-s", "autoremove"] | ["-s", "autoremove", "--purge"] => Ok(()),
+        ["purge", "-y", pkgs @ ..] => {
+            if pkgs.is_empty() || pkgs.len() > 8 {
+                return Err("apt-get purge : 1 à 8 paquets attendus".into());
+            }
+            for p in pkgs {
+                if !is_kernel_package(p) {
+                    return Err(format!("paquet noyau non autorisé : « {p} »"));
+                }
+            }
+            // Une purge sans image (headers seuls) laisserait un système
+            // incohérent : on exige au moins un paquet `linux-image-`.
+            if !pkgs.iter().any(|p| p.starts_with("linux-image-")) {
+                return Err("apt-get purge : au moins un linux-image- attendu".into());
+            }
+            Ok(())
+        }
+        _ => Err(format!(
+            "commande apt-get non autorisée : « {} »",
+            args.join(" ")
+        )),
+    }
+}
+
+fn validate_systemd_tmpfiles(args: &[String]) -> Result<(), String> {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match a.as_slice() {
+        ["--clean"] | ["--version"] => Ok(()),
+        _ => Err("forme « systemd-tmpfiles --clean » attendue".into()),
+    }
+}
+
+/// Format `dpkg-query` figé : paquet, version, état d'installation.
+/// Chaîne brute : la séquence `\n` est interprétée par `dpkg-query`, pas par
+/// le shell ni par Rust.
+pub const DPKG_FORMAT: &str = r"-f=${Package} ${Version} ${Status}\n";
+
+/// Motif et format figés : `dpkg-query -W -f=… linux-image-*`.
+fn validate_dpkg_query(args: &[String]) -> Result<(), String> {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match a.as_slice() {
+        ["-W", DPKG_FORMAT, "linux-image-*"] | ["-W", DPKG_FORMAT, "linux-headers-*"] => Ok(()),
+        _ => Err("forme « dpkg-query -W -f=… linux-(image|headers)-* » attendue".into()),
+    }
+}
+
+fn validate_du(args: &[String]) -> Result<(), String> {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match a.as_slice() {
+        ["-sk", path] if DU_PATHS.contains(path) => Ok(()),
+        ["-sk", path] => Err(format!("chemin de mesure non autorisé : « {path} »")),
+        _ => Err("forme « du -sk <chemin autorisé> » attendue".into()),
+    }
+}
+
+fn validate_df(args: &[String]) -> Result<(), String> {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match a.as_slice() {
+        ["-B1", "/"] | ["--version"] => Ok(()),
+        _ => Err("forme « df -B1 / » attendue".into()),
+    }
+}
+
+fn validate_uname(args: &[String]) -> Result<(), String> {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match a.as_slice() {
+        ["-r"] => Ok(()),
+        _ => Err("forme « uname -r » attendue".into()),
+    }
+}
+
+fn validate_snap(args: &[String]) -> Result<(), String> {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match a.as_slice() {
+        ["list", "--all"] | ["version"] | ["--version"] => Ok(()),
+        ["remove", name, "--revision", rev] => {
+            let name_ok = !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            let rev_ok = !rev.is_empty()
+                && rev.len() <= 12
+                && rev.chars().all(|c| c.is_ascii_digit());
+            if name_ok && rev_ok {
+                Ok(())
+            } else {
+                Err("forme « snap remove <nom> --revision <N> » attendue".into())
+            }
+        }
+        _ => Err(format!(
+            "commande snap non autorisée : « {} »",
+            args.join(" ")
+        )),
+    }
+}
+
+fn validate_flatpak(args: &[String]) -> Result<(), String> {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match a.as_slice() {
+        ["uninstall", "--unused", "-y"] | ["--version"] => Ok(()),
+        _ => Err("forme « flatpak uninstall --unused -y » attendue".into()),
+    }
+}
+
+/// Programme symbolique : **aucun** argument. Le contenu et le chemin sont
+/// des constantes du cœur ; rien ne peut être choisi par l'appelant.
+fn validate_jail_policy(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        Ok(())
+    } else {
+        Err("la politique Fail2Ban ne prend aucun argument".into())
+    }
+}
+
+fn validate_docker(args: &[String]) -> Result<(), String> {
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match a.as_slice() {
+        ["system", "df"] | ["system", "prune", "-f"] | ["--version"] => Ok(()),
+        _ => Err(format!(
+            "commande docker non autorisée : « {} »",
+            args.join(" ")
+        )),
     }
 }
 
@@ -254,11 +500,14 @@ fn validate_ufw(args: &[String]) -> Result<(), String> {
             _ => Err("sous-commande ufw show non autorisée".into()),
         },
         "--force" => {
-            // --force delete NUM : utilisé pour la suppression sans prompt.
-            if args.len() == 3 && args[1] == "delete" && args[2].parse::<u32>().is_ok() {
+            // --force delete NUM : suppression sans prompt.
+            // --force enable   : activation sans confirmation interactive.
+            let delete = args.len() == 3 && args[1] == "delete" && args[2].parse::<u32>().is_ok();
+            let enable = args.len() == 2 && args[1] == "enable";
+            if delete || enable {
                 Ok(())
             } else {
-                Err("forme « ufw --force delete N » attendue".into())
+                Err("forme « ufw --force delete N » ou « ufw --force enable » attendue".into())
             }
         }
         "insert" => {
@@ -412,13 +661,25 @@ fn validate_systemctl(args: &[String]) -> Result<(), String> {
         return Err(format!("unité systemd non autorisée : « {unit} »"));
     }
     match action {
-        "start" | "stop" | "restart" | "reload" | "reload-or-restart" | "is-active"
+        "start" | "stop" | "restart" | "reload" | "reload-or-restart" | "enable" | "is-active"
         | "is-enabled" | "status" => Ok(()),
         _ => Err(format!("action systemctl non autorisée : « {action} »")),
     }
 }
 
 fn validate_journalctl(args: &[String]) -> Result<(), String> {
+    // Entretien : mesure et purge des journaux (formes closes).
+    if args.len() == 1 {
+        if args[0] == "--disk-usage" {
+            return Ok(());
+        }
+        if let Some(v) = args[0].strip_prefix("--vacuum-time=") {
+            return match v {
+                "7d" | "14d" | "30d" | "90d" => Ok(()),
+                _ => Err(format!("durée de rétention non autorisée : « {v} »")),
+            };
+        }
+    }
     let mut i = 0;
     let mut has_unit_or_kernel = false;
     while i < args.len() {
@@ -575,5 +836,233 @@ mod tests {
         assert_eq!(s.to_shell(), "ufw allow 8080/tcp");
         let s = spec(Program::Ufw, &["allow", "Apache Full"]);
         assert_eq!(s.to_shell(), "ufw allow 'Apache Full'");
+    }
+
+    // ── Entretien ────────────────────────────────────────────────────────
+    #[test]
+    fn whitelist_apt_get() {
+        for args in [
+            vec!["clean"],
+            vec!["autoclean"],
+            vec!["autoremove", "-y"],
+            vec!["autoremove", "--purge", "-y"],
+            vec!["-s", "autoremove"],
+            vec!["-s", "autoremove", "--purge"],
+        ] {
+            assert!(
+                validate(&spec(Program::AptGet, &args)).is_ok(),
+                "refusé à tort : {args:?}"
+            );
+        }
+        assert!(validate(&spec(
+            Program::AptGet,
+            &[
+                "purge",
+                "-y",
+                "linux-image-6.1.0-40-amd64",
+                "linux-headers-6.1.0-40-amd64"
+            ]
+        ))
+        .is_ok());
+
+        // Refus : mise à jour du système, option libre, paquet arbitraire,
+        // métapaquet, motif, paquet noyau sans version, purge sans image.
+        for args in [
+            vec!["install", "nginx"],
+            vec!["upgrade", "-y"],
+            vec!["autoremove"],
+            vec!["autoremove", "--purge"],
+            vec!["clean", "-o", "APT::Get::Assume-Yes=true"],
+            vec!["purge", "-y", "nginx"],
+            vec!["purge", "-y", "linux-image-amd64"],
+            vec!["purge", "-y", "linux-image-*"],
+            vec!["purge", "-y", "linux-image-6.1.0-40-amd64;id"],
+            vec!["purge", "-y", "linux-headers-6.1.0-40-amd64"],
+            vec!["purge", "-y", "-o", "quiet=0"],
+            vec!["purge", "-y"],
+        ] {
+            assert!(
+                validate(&spec(Program::AptGet, &args)).is_err(),
+                "accepté à tort : {args:?}"
+            );
+        }
+        // 9 paquets : au-delà de la borne.
+        let mut many = vec!["purge".to_string(), "-y".to_string()];
+        many.push("linux-image-1".into());
+        for i in 0..8 {
+            many.push(format!("linux-image-6.1.0-{i}-amd64"));
+        }
+        assert!(
+            validate(&CommandSpec {
+                program: Program::AptGet,
+                args: many
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn whitelist_installation_de_services() {
+        // Formes acceptées : rafraîchissement des listes et jeux de paquets
+        // des trois services gérés, dans l'ordre exact.
+        for args in [
+            vec!["update"],
+            vec!["install", "-y", "--no-install-recommends", "ufw"],
+            vec!["install", "-y", "--no-install-recommends", "fail2ban"],
+            vec![
+                "install",
+                "-y",
+                "--no-install-recommends",
+                "clamav",
+                "clamav-daemon",
+                "clamav-freshclam",
+            ],
+        ] {
+            assert!(
+                validate(&spec(Program::AptGet, &args)).is_ok(),
+                "refusé à tort : {args:?}"
+            );
+        }
+        assert!(validate(&spec(Program::Ufw, &["--force", "enable"])).is_ok());
+        assert!(validate(&spec(Program::Systemctl, &["enable", "fail2ban"])).is_ok());
+        assert!(validate(&spec(Program::Systemctl, &["enable", "clamav-daemon"])).is_ok());
+
+        // Refus : paquet arbitraire, jeux partiels ou dans le désordre,
+        // installation sans option, activation d'une unité non gérée.
+        for args in [
+            vec!["install", "-y", "--no-install-recommends", "nginx"],
+            vec!["install", "-y", "--no-install-recommends", "ufw", "nginx"],
+            vec!["install", "-y", "--no-install-recommends"],
+            vec!["install", "-y", "ufw"],
+            vec!["install", "ufw"],
+            vec!["-y", "install", "ufw"],
+            vec![
+                "install",
+                "-y",
+                "--no-install-recommends",
+                "clamav-daemon",
+                "clamav",
+            ],
+            vec!["install", "-y", "ufw", "--no-install-recommends"],
+        ] {
+            assert!(
+                validate(&spec(Program::AptGet, &args)).is_err(),
+                "accepté à tort : {args:?}"
+            );
+        }
+        assert!(validate(&spec(Program::Ufw, &["--force", "disable"])).is_err());
+        assert!(validate(&spec(Program::Ufw, &["--force", "enable", "now"])).is_err());
+        assert!(validate(&spec(Program::Systemctl, &["enable", "nginx"])).is_err());
+        assert!(validate(&spec(Program::Systemctl, &["enable", "fail2ban", "x"])).is_err());
+    }
+
+    #[test]
+    fn whitelist_politique_fail2ban() {
+        // Programme symbolique : aucun argument, jamais.
+        assert!(validate(&spec(Program::JailPolicy, &[])).is_ok());
+        for args in [
+            vec!["/etc/passwd"],
+            vec!["--force"],
+            vec!["bantime", "0"],
+            vec![";", "id"],
+        ] {
+            assert!(
+                validate(&spec(Program::JailPolicy, &args)).is_err(),
+                "accepté à tort : {args:?}"
+            );
+        }
+        assert_eq!(
+            Program::from_name("bastion-jail-policy"),
+            Some(Program::JailPolicy)
+        );
+        assert_eq!(Program::JailPolicy.name(), "bastion-jail-policy");
+    }
+
+    #[test]
+    fn whitelist_entretien_lecture() {
+        assert!(validate(&spec(Program::SystemdTmpfiles, &["--clean"])).is_ok());
+        assert!(validate(&spec(
+            Program::DpkgQuery,
+            &["-W", DPKG_FORMAT, "linux-image-*"]
+        ))
+        .is_ok());
+        assert!(validate(&spec(Program::Du, &["-sk", "/var/log"])).is_ok());
+        assert!(validate(&spec(Program::Du, &["-sk", "/etc"])).is_err());
+        assert!(validate(&spec(Program::Du, &["-sk", "/var/log", "/etc"])).is_err());
+        assert!(validate(&spec(Program::Du, &["-s", "/var/log"])).is_err());
+        assert!(validate(&spec(Program::Df, &["-B1", "/"])).is_ok());
+        assert!(validate(&spec(Program::Df, &["-B1", "/home"])).is_err());
+        assert!(validate(&spec(Program::Df, &["-B1", "/ ; id"])).is_err());
+        assert!(validate(&spec(Program::Uname, &["-r"])).is_ok());
+        assert!(validate(&spec(Program::Uname, &["-a"])).is_err());
+        assert!(validate(&spec(Program::Journalctl, &["--disk-usage"])).is_ok());
+        assert!(validate(&spec(Program::Journalctl, &["--vacuum-time=14d"])).is_ok());
+        assert!(validate(&spec(Program::Journalctl, &["--vacuum-time=1s"])).is_err());
+        assert!(validate(&spec(Program::Journalctl, &["--vacuum-size=1G"])).is_err());
+        assert!(validate(&spec(Program::Journalctl, &["--rotate"])).is_err());
+        assert!(validate(&spec(Program::DpkgQuery, &["-W", DPKG_FORMAT, "*"])).is_err());
+        // Format tronqué ou motif trop large : refusés.
+        assert!(validate(&spec(
+            Program::DpkgQuery,
+            &["-W", "-f=${Package} ${Version}", "linux-image-*"]
+        ))
+        .is_err());
+        assert!(validate(&spec(
+            Program::DpkgQuery,
+            &["-W", DPKG_FORMAT, "linux-image-*", "extra"]
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn whitelist_conteneurs() {
+        assert!(validate(&spec(Program::Snap, &["list", "--all"])).is_ok());
+        assert!(validate(&spec(
+            Program::Snap,
+            &["remove", "core18", "--revision", "2812"]
+        ))
+        .is_ok());
+        assert!(validate(&spec(
+            Program::Snap,
+            &["remove", "core18", "--revision", "12;id"]
+        ))
+        .is_err());
+        assert!(validate(&spec(
+            Program::Snap,
+            &["remove", "core 18", "--revision", "12"]
+        ))
+        .is_err());
+        assert!(validate(&spec(Program::Snap, &["remove", "core18"])).is_err());
+        assert!(validate(&spec(Program::Snap, &["install", "foo"])).is_err());
+        assert!(validate(&spec(Program::Flatpak, &["uninstall", "--unused", "-y"])).is_ok());
+        assert!(validate(&spec(Program::Flatpak, &["uninstall", "org.gimp.GIMP", "-y"])).is_err());
+        assert!(validate(&spec(Program::Flatpak, &["--version"])).is_ok());
+        assert!(validate(&spec(Program::Docker, &["system", "df"])).is_ok());
+        assert!(validate(&spec(Program::Docker, &["system", "prune", "-f"])).is_ok());
+        assert!(validate(&spec(Program::Docker, &["system", "prune", "-a"])).is_err());
+        assert!(validate(&spec(Program::Docker, &["run", "alpine"])).is_err());
+        assert!(validate(&spec(Program::Docker, &["volume", "prune", "-f"])).is_err());
+    }
+
+    /// Le programme du helper est reconstruit depuis son nom : aucun
+    /// programme hors liste ne peut être obtenu par un nom inconnu.
+    #[test]
+    fn noms_de_programmes_clos() {
+        for p in [
+            Program::AptGet,
+            Program::SystemdTmpfiles,
+            Program::DpkgQuery,
+            Program::Du,
+            Program::Df,
+            Program::Uname,
+            Program::Snap,
+            Program::Flatpak,
+            Program::Docker,
+        ] {
+            assert_eq!(Program::from_name(p.name()), Some(p));
+        }
+        assert_eq!(Program::from_name("rm"), None);
+        assert_eq!(Program::from_name("/bin/sh"), None);
+        assert_eq!(Program::from_name("docker-compose"), None);
     }
 }

@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use bastion_core::op::{run_op, Op, OpResult};
 use bastion_core::local::LocalRoot;
 use bastion_core::ssh::{ConnectOutcome, SshParams, SshTransport};
+use crate::maintenance_local::{self, LocalPaths, LocalReport, LocalSizes, LocalTask};
 use bastion_core::{
     CoreError, ExecOutput, Transport,
     helper::{HelperTransport, socket_path_for, spawn_and_connect},
@@ -24,6 +25,10 @@ pub enum Job {
     ProbeLocalTools,
     /// Sélecteur de dossier natif (portail xdg) pour l'analyse ClamAV.
     PickFolder,
+    /// Mesure de la corbeille et des caches de la session (sans privilèges).
+    MaintLocalSizes,
+    /// Nettoyage de la corbeille ou des caches de la session.
+    MaintLocalClean { task: LocalTask },
 }
 
 /// Entrée de journal (une commande exécutée).
@@ -50,6 +55,14 @@ pub enum Event {
     ProbeLocalTools { ufw: Option<String>, fail2ban: Option<String> },
     /// Dossier choisi via le sélecteur natif (None si annulé).
     FolderPicked(Option<String>),
+    /// Occupation mesurée de la corbeille et des caches.
+    MaintLocalSizes(LocalSizes),
+    /// Fin d'un nettoyage de session (`Err` : échec global, par exemple
+    /// dossier personnel introuvable).
+    MaintLocalClean {
+        task: LocalTask,
+        result: Result<LocalReport, String>,
+    },
 }
 
 /// Handle côté interface : envoi non bloquant, réception par sondage.
@@ -103,7 +116,7 @@ struct LoggingTransport {
 /// Persiste chaque commande exécutée dans ~/.config/bastion/journal.log
 /// (rotation à ~2 Mo) : le journal reste consultable après fermeture,
 /// ce qui rend les erreurs diagnostiquables a posteriori.
-fn journal_persist(entry: &LogEntry) {
+pub(crate) fn journal_persist(entry: &LogEntry) {
     use std::io::Write;
     static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     let path = PATH.get_or_init(|| {
@@ -281,6 +294,31 @@ async fn handle_job(transport: SharedTransport, tx: std::sync::mpsc::Sender<Even
             .unwrap_or(None);
             let _ = tx.send(Event::FolderPicked(picked));
         }
+        Job::MaintLocalSizes => {
+            // Hors du fil d'interface : la mesure parcourt des arborescences.
+            let sizes = tokio::task::spawn_blocking(|| {
+                maintenance_local::home_dir()
+                    .map(|home| {
+                        maintenance_local::measure(&LocalPaths::detect(&home), &home)
+                    })
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+            let _ = tx.send(Event::MaintLocalSizes(sizes));
+        }
+        Job::MaintLocalClean { task } => {
+            let result = tokio::task::spawn_blocking(move || {
+                let home = maintenance_local::home_dir()
+                    .ok_or_else(|| "dossier personnel introuvable".to_string())?;
+                let paths = LocalPaths::detect(&home);
+                Ok::<LocalReport, String>(maintenance_local::clean(&paths, &home, task))
+            })
+            .await
+            .map_err(|e| format!("nettoyage interrompu : {e}"))
+            .and_then(|r| r);
+            let _ = tx.send(Event::MaintLocalClean { task, result });
+        }
         Job::ProbeLocalTools => {
             let ufw = probe_version(Path::new("/usr/sbin/ufw")).await;
             let f2b = probe_version(Path::new("/usr/bin/fail2ban-client")).await;
@@ -405,13 +443,28 @@ mod tests {
         h.send(Job::ProbeLocalTools);
         match recv_with_timeout(&h, 15) {
             Some(Event::ProbeLocalTools { ufw, fail2ban }) => {
-                let ufw = ufw.expect("ufw non détecté");
-                assert!(ufw.contains("ufw"), "version ufw inattendue : {ufw}");
-                let f2b = fail2ban.expect("fail2ban non détecté");
-                assert!(
-                    f2b.to_lowercase().contains("fail2ban"),
-                    "version fail2ban inattendue : {f2b}"
+                // Sonde informative : l'absence d'un outil est une réponse
+                // valide. Le test vérifie la cohérence avec le système, ce
+                // qui le rend hermétique (machine sans UFW ou Fail2Ban).
+                assert_eq!(
+                    ufw.is_some(),
+                    Path::new("/usr/sbin/ufw").is_file(),
+                    "sonde ufw incohérente : {ufw:?}"
                 );
+                if let Some(v) = ufw {
+                    assert!(v.contains("ufw"), "version ufw inattendue : {v}");
+                }
+                assert_eq!(
+                    fail2ban.is_some(),
+                    Path::new("/usr/bin/fail2ban-client").is_file(),
+                    "sonde fail2ban incohérente : {fail2ban:?}"
+                );
+                if let Some(v) = fail2ban {
+                    assert!(
+                        v.to_lowercase().contains("fail2ban"),
+                        "version fail2ban inattendue : {v}"
+                    );
+                }
             }
             other => panic!("aucun événement probe reçu : {other:?}"),
         }

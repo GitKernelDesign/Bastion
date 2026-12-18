@@ -80,6 +80,14 @@ pub const NOTIFICATIONS: &str = "\u{e7f4}";
 pub const CLOUD: &str = "\u{e2bd}";
 pub const CLOUD_OFF: &str = "\u{e2c1}";
 pub const WIFI: &str = "\u{e63e}";
+// Entretien (nettoyage)
+pub const CLEANING: &str = "\u{f0ff}";
+pub const DELETE_SWEEP: &str = "\u{e16c}";
+pub const INVENTORY: &str = "\u{e179}";
+pub const MEMORY: &str = "\u{e322}";
+pub const APPS: &str = "\u{e5c3}";
+pub const WIDGETS: &str = "\u{e1bd}";
+pub const RESTORE_FROM_TRASH: &str = "\u{e938}";
 pub const WIFI_OFF: &str = "\u{e648}";
 
 /// Icône en taille normale (hérite la couleur du texte).

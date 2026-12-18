@@ -7,6 +7,10 @@
 //! sur Debian 13 (2.41) ou Ubuntu 24.04 (2.39) — alors que ces fonctions ne
 //! servent qu'au calcul de formes (dépendance `naga`/`wgpu`).
 //!
+//! Depuis glibc 2.44, les variantes double précision `cosh` et `sinh` sont
+//! elles aussi re-versionnées ; on les fournit également, sinon l'AppImage
+//! exigerait `GLIBC_2.44`.
+//!
 //! On fournit des définitions locales, exprimées en double précision : les
 //! références se lient à ces symboles non versionnés, et le binaire revient à
 //! une exigence `GLIBC_2.39` (les symboles `pidfd_*` faibles de la
@@ -58,6 +62,25 @@ mod shim {
     pub extern "C" fn sinhf(x: f32) -> f32 {
         f64::sinh(x as f64) as f32
     }
+
+    /// `cosh` par exponentielle (évite le symbole versionné `GLIBC_2.44`).
+    #[no_mangle]
+    #[inline(never)]
+    pub extern "C" fn cosh(x: f64) -> f64 {
+        (x.exp() + (-x).exp()) / 2.0
+    }
+
+    /// `sinh` par exponentielle, avec développement limité pour les petites
+    /// valeurs (sinon l'annulation `exp(x) - exp(-x)` perd toute précision).
+    #[no_mangle]
+    #[inline(never)]
+    pub extern "C" fn sinh(x: f64) -> f64 {
+        if x.abs() < 1e-3 {
+            x + x * x * x / 6.0
+        } else {
+            (x.exp() - (-x).exp()) / 2.0
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
@@ -75,5 +98,14 @@ mod tests {
         assert!((coshf(0.0) - 1.0).abs() < 1e-6);
         assert!(sinhf(0.0).abs() < 1e-6);
         assert!((coshf(1.0) - 1.543_080_6).abs() < 1e-6);
+        // Double précision : mêmes valeurs, meilleure exactitude.
+        assert!((cosh(0.0) - 1.0).abs() < 1e-12);
+        assert!((cosh(1.0) - 1.543_080_634_815_243_7).abs() < 1e-12);
+        assert!(sinh(0.0).abs() < 1e-15);
+        assert!((sinh(1.0) - 1.175_201_193_643_801_4).abs() < 1e-12);
+        // Petites valeurs : le développement limité garde la précision.
+        assert!((sinh(1e-5) - 1e-5).abs() < 1e-15);
+        // cosh(1e-5) = 1 + 5e-11 : la valeur vraie, pas 1,0.
+        assert!((cosh(1e-5) - 1.000_000_000_05).abs() < 1e-14);
     }
 }
