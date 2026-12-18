@@ -56,6 +56,10 @@ Confirmation d'installation d'UFW sur une cible SSH jointe sur le port 2222 : le
 
 ![Écran Journal](screenshots/journal.png)
 
+**Paramètres** — langue (8), thème système/clair/sombre, taille de texte, actualisation automatique, raccourcis et données locales.
+
+![Écran Paramètres](screenshots/reglages.png)
+
 ---
 
 ## Interface

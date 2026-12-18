@@ -330,7 +330,9 @@ pub(crate) fn sample_app(ctx: &egui::Context, lang: Lang, theme: crate::config::
     app.clam.db_at = Some(now - Duration::from_secs(5));
     app.clam.scan_path = "/home/benjamin/Téléchargements".into();
 
-    let base = SystemTime::now();
+    // Base **fixe** : une capture doit être reproductible. Avec `now()`,
+    // l'heure affichée dans le Journal changeait à chaque génération.
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_070_060);
     for (i, (cmd, ok)) in [
         ("ufw status verbose", true),
         ("ufw status numbered", true),
