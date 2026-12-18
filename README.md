@@ -4,6 +4,8 @@
 
 Écrite en Rust pur (interface [egui](https://github.com/emilk/egui), client SSH [russh](https://github.com/Eugeny/russh) embarqué), distribuée en **AppImage** autonome. Interface disponible en **huit langues : français, anglais, espagnol, allemand, portugais, italien, ukrainien et russe** (détection automatique, modifiable dans les réglages).
 
+Français · **[English](README.en.md)**
+
 ---
 
 ## Captures d'écran
