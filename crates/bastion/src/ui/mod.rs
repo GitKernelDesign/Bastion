@@ -44,9 +44,24 @@ pub fn install_banner(
     if !app.tools.missing(service) {
         return false;
     }
+    let title = app.tr.svc_missing_title(crate::app::service_label(service));
+    install_banner_with(app, ui, p, service, &title, app.tr.svc_missing_body);
+    true
+}
+
+/// Bandeau d'installation avec un texte propre à la pièce manquante : le
+/// bouton et son déroulé (roue, confirmation) sont ceux de
+/// [`install_banner`]. Utilisé quand le service est présent mais qu'un
+/// composant facultatif manque (client du démon ClamAV, par exemple).
+pub fn install_banner_with(
+    app: &mut GuiApp,
+    ui: &mut egui::Ui,
+    p: &Palette,
+    service: bastion_core::install::Service,
+    title: &str,
+    body: &str,
+) {
     let t = app.tr;
-    let label = crate::app::service_label(service);
-    let title = t.svc_missing_title(label);
     let running = app
         .install
         .map(|(s, at)| (crate::app::service_label(s), at.elapsed().as_secs()));
@@ -56,8 +71,8 @@ pub fn install_banner(
         p,
         p.warning,
         icons::DOWNLOAD,
-        &title,
-        t.svc_missing_body,
+        title,
+        body,
         |ui| {
             ui.add_space(10.0);
             match running {
@@ -86,7 +101,6 @@ pub fn install_banner(
     if clicked {
         app.install_request(service);
     }
-    true
 }
 
 /// Marge basse à réserver aux notifications pour ne rien recouvrir.
@@ -930,6 +944,29 @@ pub(crate) mod tests {
                     app.tools.set(service, ToolStatus::Missing);
                 }));
             }
+        }
+        assert!(
+            problems.is_empty(),
+            "{} défaut(s) :\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    }
+
+    /// ClamAV installé mais sans son client de démon : le bandeau de
+    /// réparation s'affiche au-dessus des cartes et tient dans la fenêtre.
+    #[test]
+    fn bandeau_client_du_demon_manquant_tient_partout() {
+        use bastion_core::install::{Service, ToolStatus};
+        let mut problems = Vec::new();
+        for (w, h) in AUDIT_SIZES {
+            problems.extend(audit_screen(Screen::Antivirus, *w, *h, |app| {
+                app.tools
+                    .set(Service::Clamav, ToolStatus::Installed("ClamAV 1.4.7".into()));
+                app.clam.daemon = Some("active".into());
+                app.clam.freshclam = Some("active".into());
+                app.clam.client_missing = true;
+            }));
         }
         assert!(
             problems.is_empty(),

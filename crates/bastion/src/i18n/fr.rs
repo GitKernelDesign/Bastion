@@ -146,6 +146,8 @@ pub const TR: Tr = Tr {
     clam_scan_btn: "Analyser",
     clam_browse_btn: "Parcourir…",
     clam_scan_daemon_note: "Via le démon ClamAV quand il est actif (rapide), sinon autonome. Lecture seule : aucun fichier n'est modifié ni supprimé.",
+    clam_client_missing_title: "Client du démon ClamAV absent",
+    clam_client_missing_body: "Le paquet « clamdscan » manque sur la cible : l'analyse s'est faite en autonome, plus lentement. Bastion peut l'ajouter sans réinstaller le reste.",
     clam_scan_found_title: "Fichiers infectés",
     clam_scan_clean_toast: "Analyse terminée : aucun fichier infecté",
     clam_scan_infected_fmt: "Analyse terminée : {n} fichier(s) infecté(s)",

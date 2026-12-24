@@ -145,6 +145,8 @@ pub const TR: Tr = Tr {
     clam_scan_btn: "Сканувати",
     clam_browse_btn: "Оглянути…",
     clam_scan_daemon_note: "Через демон ClamAV, коли активний (швидко), інакше автономно. Лише читання: жоден файл не змінюється і не видаляється.",
+    clam_client_missing_title: "Клієнт демона ClamAV відсутній",
+    clam_client_missing_body: "Пакунок «clamdscan» відсутній на цілі: перевірку виконано автономно, повільніше. Bastion може додати його, не перевстановлюючи решту.",
     clam_scan_found_title: "Інфіковані файли",
     clam_scan_clean_toast: "Сканування завершено: інфікованих файлів немає",
     clam_scan_infected_fmt: "Сканування завершено: інфікованих файлів: {n}",

@@ -235,10 +235,16 @@ fn is_kernel_package(p: &str) -> bool {
 /// Jeux de paquets que Bastion sait installer, dans cet ordre exact.
 /// Liste close : aucun nom de paquet ne vient de l'interface, et rien
 /// d'autre ne peut être installé par le helper.
+///
+/// `clamdscan` est le client du démon ClamAV : paquet distinct depuis
+/// Debian 11, seulement *recommandé* par `clamav-daemon` (donc absent
+/// d'une installation en `--no-install-recommends`, voir
+/// [`crate::install::Service::extra_packages`]).
 pub const INSTALL_SETS: &[&[&str]] = &[
     &["ufw"],
     &["fail2ban"],
     &["clamav", "clamav-daemon", "clamav-freshclam"],
+    &["clamdscan"],
 ];
 
 fn is_install_set(pkgs: &[&str]) -> bool {

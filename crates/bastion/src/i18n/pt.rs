@@ -145,6 +145,8 @@ pub const TR: Tr = Tr {
     clam_scan_btn: "Analisar",
     clam_browse_btn: "Procurar…",
     clam_scan_daemon_note: "Através do daemon ClamAV quando ativo (rápido), caso contrário autônomo. Somente leitura: nenhum arquivo é modificado ou excluído.",
+    clam_client_missing_title: "Cliente do daemon ClamAV em falta",
+    clam_client_missing_body: "O pacote «clamdscan» está em falta no destino: a análise foi feita de forma autónoma, mais lenta. O Bastion pode adicioná-lo sem reinstalar o resto.",
     clam_scan_found_title: "Arquivos infectados",
     clam_scan_clean_toast: "Análise concluída: nenhum arquivo infectado",
     clam_scan_infected_fmt: "Análise concluída: {n} arquivo(s) infectado(s)",

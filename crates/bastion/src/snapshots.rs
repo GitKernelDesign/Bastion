@@ -46,6 +46,7 @@ fn cases() -> Vec<Case> {
         Case { name: "fail2ban-politique", screen: Screen::Fail2Ban, dark: false, size: tall, lang: Lang::Fr },
         Case { name: "antivirus", screen: Screen::Antivirus, dark: false, size: compact, lang: Lang::Fr },
         Case { name: "antivirus-analyse", screen: Screen::Antivirus, dark: false, size: tall, lang: Lang::Fr },
+        Case { name: "antivirus-client-manquant", screen: Screen::Antivirus, dark: false, size: compact, lang: Lang::Fr },
         Case { name: "journal", screen: Screen::Journal, dark: false, size: wide, lang: Lang::Fr },
         Case { name: "entretien", screen: Screen::Maintenance, dark: false, size: compact, lang: Lang::Fr },
         Case { name: "entretien-etroit", screen: Screen::Maintenance, dark: false, size: Vec2::new(360.0, 780.0), lang: Lang::Fr },
@@ -101,6 +102,10 @@ fn captures() {
                     app.clam.scan_started =
                         Some(Instant::now() - Duration::from_secs(42));
                     app.pending.insert(999, Pending::ClamScan);
+                } else if case.name == "antivirus-client-manquant" {
+                    // ClamAV installé, client du démon absent : bandeau de
+                    // réparation au-dessus des cartes.
+                    app.clam.client_missing = true;
                 }
             }
             Screen::Maintenance => {

@@ -34,14 +34,38 @@ impl Service {
         }
     }
 
-    /// Paquets Debian installés, dans cet ordre exact (voir
-    /// `exec::INSTALL_SETS`).
+    /// Paquets Debian installés par l'étape principale, dans cet ordre exact
+    /// (voir `exec::INSTALL_SETS`).
     pub fn packages(self) -> &'static [&'static str] {
         match self {
             Service::Ufw => &["ufw"],
             Service::Fail2ban => &["fail2ban"],
             Service::Clamav => &["clamav", "clamav-daemon", "clamav-freshclam"],
         }
+    }
+
+    /// Paquets complémentaires, installés par une étape *facultative*.
+    ///
+    /// `clamdscan` est le client qui interroge le démon : depuis Debian 11
+    /// il vit dans son propre paquet, seulement *recommandé* par
+    /// `clamav-daemon`. Une installation en `--no-install-recommends` le
+    /// laisse donc de côté, et l'analyse via le démon échoue (« programme
+    /// clamdscan introuvable ») alors que ClamAV est bien installé. Le
+    /// paquet étant absent des distributions plus anciennes, il est
+    /// installé à part pour ne jamais faire échouer l'installation.
+    pub fn extra_packages(self) -> &'static [&'static str] {
+        match self {
+            Service::Clamav => &["clamdscan"],
+            _ => &[],
+        }
+    }
+
+    /// Tous les paquets de l'installation, dans l'ordre annoncé à
+    /// l'utilisateur (principal puis complémentaires).
+    pub fn all_packages(self) -> Vec<&'static str> {
+        let mut all = self.packages().to_vec();
+        all.extend(self.extra_packages());
+        all
     }
 
     /// Outil sondé pour savoir si le service est présent.
@@ -70,6 +94,9 @@ pub enum StepKind {
     UpdateLists,
     /// `apt-get install` des paquets du service.
     InstallPackages,
+    /// `apt-get install` d'un paquet complémentaire, facultatif : absent de
+    /// certaines distributions (voir [`Service::extra_packages`]).
+    InstallExtraPackages,
     /// Politique entrante par défaut : refus.
     UfwDefaultDenyIncoming,
     /// Politique sortante par défaut : autorisation (navigation, mises à jour).
@@ -112,6 +139,16 @@ pub fn plan(service: Service, ssh_port: u16) -> Vec<Step> {
             required: true,
         },
     ];
+
+    // Paquets complémentaires : jamais obligatoires (une distribution plus
+    // ancienne peut ne pas les fournir), donc jamais bloquants.
+    if let Some(spec) = extra_install_spec(service) {
+        steps.push(Step {
+            kind: StepKind::InstallExtraPackages,
+            spec,
+            required: false,
+        });
+    }
 
     match service {
         Service::Ufw => {
@@ -187,6 +224,17 @@ fn install_spec(service: Service) -> CommandSpec {
     CommandSpec::new(Program::AptGet, &args)
 }
 
+/// Installation des paquets complémentaires, s'il y en a.
+fn extra_install_spec(service: Service) -> Option<CommandSpec> {
+    let extra = service.extra_packages();
+    if extra.is_empty() {
+        return None;
+    }
+    let mut args = vec!["install", "-y", "--no-install-recommends"];
+    args.extend(extra);
+    Some(CommandSpec::new(Program::AptGet, &args))
+}
+
 /// Résultat d'une étape.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepOutcome {
@@ -211,6 +259,14 @@ impl InstallReport {
         self.outcomes
             .iter()
             .any(|o| o.kind == StepKind::InstallPackages && o.ok)
+    }
+
+    /// Le paquet complémentaire a-t-il été installé ? (client du démon
+    /// ClamAV, facultatif sur les distributions anciennes)
+    pub fn extra_installed(&self) -> bool {
+        self.outcomes
+            .iter()
+            .any(|o| o.kind == StepKind::InstallExtraPackages && o.ok)
     }
 
     /// Tout ce qui était obligatoire a-t-il réussi ?
@@ -460,11 +516,42 @@ mod tests {
             vec![
                 "apt-get update",
                 "apt-get install -y --no-install-recommends clamav clamav-daemon clamav-freshclam",
+                "apt-get install -y --no-install-recommends clamdscan",
                 "systemctl enable clamav-freshclam",
                 "systemctl start clamav-freshclam",
                 "systemctl enable clamav-daemon",
                 "systemctl start clamav-daemon",
             ]
+        );
+    }
+
+    /// Régression : `clamdscan` (client du démon) n'est qu'un *Recommends* de
+    /// `clamav-daemon` depuis Debian 11. Oublié, il faisait échouer l'analyse
+    /// via le démon (« programme « clamdscan » introuvable ») alors que
+    /// ClamAV était installé.
+    #[test]
+    fn clamav_installe_le_client_du_demon() {
+        let steps = plan(Service::Clamav, 22);
+        let installs: Vec<&str> = steps
+            .iter()
+            .filter(|s| s.spec.program == Program::AptGet)
+            .map(|s| s.spec.args.last().map(String::as_str).unwrap_or_default())
+            .collect();
+        assert!(
+            installs.contains(&"clamdscan"),
+            "le client du démon doit être installé : {installs:?}"
+        );
+        // Le paquet reste facultatif : une distribution qui ne le fournit
+        // pas (Debian 10) ne doit pas faire échouer l'installation.
+        let client = steps
+            .iter()
+            .find(|s| s.spec.args.last().map(String::as_str) == Some("clamdscan"))
+            .expect("étape clamdscan");
+        assert!(!client.required, "l'étape clamdscan ne doit pas être bloquante");
+        assert_eq!(client.kind, StepKind::InstallExtraPackages);
+        assert_eq!(
+            Service::Clamav.all_packages(),
+            vec!["clamav", "clamav-daemon", "clamav-freshclam", "clamdscan"]
         );
     }
 
@@ -477,6 +564,32 @@ mod tests {
                         panic!("étape refusée ({:?} {port}) : {e}", step.spec.display())
                     });
                 }
+            }
+        }
+    }
+
+    /// Chaque jeu de paquets déclaré par un service est autorisé par la
+    /// liste blanche du helper : les deux listes ne peuvent pas diverger.
+    #[test]
+    fn paquets_declares_tous_autorises() {
+        for service in [Service::Ufw, Service::Fail2ban, Service::Clamav] {
+            for pkgs in [service.packages(), service.extra_packages()] {
+                if pkgs.is_empty() {
+                    continue;
+                }
+                let mut args = vec![
+                    "install".to_string(),
+                    "-y".to_string(),
+                    "--no-install-recommends".to_string(),
+                ];
+                args.extend(pkgs.iter().map(|p| p.to_string()));
+                let spec = CommandSpec {
+                    program: Program::AptGet,
+                    args,
+                };
+                crate::exec::validate(&spec).unwrap_or_else(|e| {
+                    panic!("jeu de paquets refusé ({}) : {e}", spec.display())
+                });
             }
         }
     }
@@ -560,6 +673,39 @@ mod tests {
             classify(&ok("   \n")),
             ToolStatus::Unusable(_)
         ));
+    }
+
+    /// Une étape complémentaire en échec (paquet absent d'une distribution
+    /// ancienne) n'interrompt pas l'installation et n'est pas comptée comme
+    /// installée : le bilan reste complet, le client reste à ajouter.
+    #[test]
+    fn echec_du_complement_n_interrompt_rien() {
+        let report = |extra_ok: bool| InstallReport {
+            service: Service::Clamav,
+            outcomes: vec![
+                StepOutcome {
+                    kind: StepKind::InstallPackages,
+                    ok: true,
+                    detail: String::new(),
+                },
+                StepOutcome {
+                    kind: StepKind::InstallExtraPackages,
+                    ok: extra_ok,
+                    detail: if extra_ok {
+                        String::new()
+                    } else {
+                        "E: Impossible de trouver le paquet « clamdscan »".into()
+                    },
+                },
+            ],
+            aborted: None,
+        };
+        let ok = report(true);
+        assert!(ok.complete() && ok.installed() && ok.extra_installed());
+        let partiel = report(false);
+        assert!(partiel.complete(), "l'installation reste valable");
+        assert!(partiel.installed());
+        assert!(!partiel.extra_installed(), "le client manque encore");
     }
 
     #[test]

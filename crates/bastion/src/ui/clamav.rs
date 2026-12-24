@@ -44,6 +44,21 @@ pub fn render(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
         return;
     }
 
+    // ClamAV présent mais sans son client de démon : l'analyse s'est faite
+    // en autonome. Le paquet complémentaire s'installe sans toucher au
+    // reste ; le bandeau s'efface dès l'installation faite.
+    if app.clam.client_missing {
+        crate::ui::install_banner_with(
+            app,
+            ui,
+            p,
+            Service::Clamav,
+            t.clam_client_missing_title,
+            t.clam_client_missing_body,
+        );
+        ui.add_space(space::M);
+    }
+
     components::tile_grid(ui, p, 360.0, 2, |ui, p, i| match i {
         0 => services_card(app, ui, p),
         _ => db_card(app, ui, p),

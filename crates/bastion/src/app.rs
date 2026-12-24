@@ -319,6 +319,10 @@ pub struct ClamUi {
     pub picking: bool,
     /// Dernier résultat d'analyse (fichiers infectés, horodatage).
     pub last_scan: Option<(Vec<(String, String)>, Instant)>,
+    /// Le client du démon (`clamdscan`) manque : l'analyse s'est faite en
+    /// autonome alors que le démon tourne. Réparable sans réinstaller le
+    /// reste (paquet complémentaire de l'installation ClamAV).
+    pub client_missing: bool,
     /// Début de l'analyse en cours (compteur de temps de l'écran).
     pub scan_started: Option<Instant>,
 }
@@ -335,6 +339,7 @@ impl Default for ClamUi {
             scan_path: String::new(),
             picking: false,
             last_scan: None,
+            client_missing: false,
             scan_started: None,
         }
     }
@@ -770,7 +775,8 @@ impl GuiApp {
             return;
         }
         let label = service_label(service);
-        let packages = service.packages().join(", ");
+        // Tous les paquets annoncés, complémentaires compris (`clamdscan`).
+        let packages = service.all_packages().join(", ");
         let body = self
             .tr
             .svc_confirm_body(service, &packages, self.ssh_port_or_22());
@@ -1378,6 +1384,11 @@ impl GuiApp {
                 self.clam.scan_started = None;
                 if let OpResult::ClamScanResult(r) = res {
                     self.clam.last_scan = Some((r.infected.clone(), Instant::now()));
+                    // Analyse demandée au démon mais faite en autonome : son
+                    // client manque (paquet `clamdscan`). On le signale à
+                    // l'écran Antivirus, qui propose de l'installer.
+                    self.clam.client_missing =
+                        !r.via_daemon && self.clam.daemon.as_deref() == Some("active");
                     if r.infected.is_empty() {
                         self.success(self.tr.clam_scan_clean_toast);
                     } else {
@@ -1486,6 +1497,13 @@ impl GuiApp {
                     }
                     let complete = r.complete();
                     self.post_install_refresh(r.service);
+                    if r.service == Service::Clamav && r.extra_installed() {
+                        // Le client du démon vient d'être ajouté : le bandeau
+                        // de réparation n'a plus lieu d'être. S'il n'a pas pu
+                        // l'être (distribution sans ce paquet), il reste, car
+                        // l'analyse continuerait en autonome.
+                        self.clam.client_missing = false;
+                    }
                     if complete
                         && r.service == Service::Fail2ban
                         && self.is_local_target()

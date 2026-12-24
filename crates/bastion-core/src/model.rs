@@ -267,6 +267,9 @@ pub struct ClamDb {
 #[derive(Debug, Clone, Default)]
 pub struct ClamScanResult {
     pub infected: Vec<(String, String)>,
+    /// Analyse faite via le démon (`clamdscan`) et non en autonome : faux
+    /// quand le client du démon manque sur la cible.
+    pub via_daemon: bool,
 }
 
 /// Journal ClamAV lisible.

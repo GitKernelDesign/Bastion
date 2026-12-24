@@ -284,6 +284,9 @@ pub struct Tr {
     pub clam_scan_btn: &'static str,
     pub clam_browse_btn: &'static str,
     pub clam_scan_daemon_note: &'static str,
+    /// Bandeau « client du démon absent » (paquet `clamdscan` non installé).
+    pub clam_client_missing_title: &'static str,
+    pub clam_client_missing_body: &'static str,
     pub clam_scan_found_title: &'static str,
     pub clam_scan_clean_toast: &'static str,
     pub clam_scan_infected_fmt: &'static str,

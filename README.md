@@ -117,7 +117,7 @@ Le détail des choix (personas, parcours, décisions refusées) est dans **[docs
 - Si **UFW**, **Fail2Ban** ou **ClamAV** manque sur la cible, l'écran concerné se réduit à un bandeau qui propose de l'installer — en local comme en SSH, sans terminal ;
 - La confirmation annonce les **paquets exacts** et les **réglages appliqués** ; l'opération exige les droits root et se déroule sous les yeux (roue + compteur), chaque commande étant journalisée ;
 - **UFW : rien de plus que le strict nécessaire.** Politique entrante « refusé », sortante « autorisée », **seul le port SSH de la connexion** est ouvert (`comment 'SSH (Bastion)'`), puis le pare-feu est activé — dans cet ordre, et jamais activé si la règle SSH a échoué. Aucun autre port (HTTP, SMB, mDNS…) n'est ouvert ;
-- Fail2Ban est activé au démarrage et démarré ; ClamAV installe `clamav`, `clamav-daemon` et `clamav-freshclam`, activés puis démarrés (un démarrage lent n'invalide pas l'installation) ;
+- Fail2Ban est activé au démarrage et démarré ; ClamAV installe `clamav`, `clamav-daemon`, `clamav-freshclam` et `clamdscan` — le client du démon, paquet distinct depuis Debian 11 et seulement *recommandé* par `clamav-daemon` — activés puis démarrés (un démarrage lent n'invalide pas l'installation) ; si `clamdscan` manque malgré tout, l'analyse se replie sur `clamscan` et l'écran Antivirus propose de l'ajouter ;
 - Après coup, la sonde et les données de l'écran sont rechargées automatiquement.
 
 #### Accès
@@ -152,8 +152,8 @@ L'ergonomie complète (personas, parcours, système de design, décisions refus�
 
 ```bash
 # Rendre exécutable puis lancer :
-chmod +x Bastion-0.4.0-x86_64.AppImage
-./Bastion-0.4.0-x86_64.AppImage
+chmod +x Bastion-0.4.1-x86_64.AppImage
+./Bastion-0.4.1-x86_64.AppImage
 ```
 
 - **Cet ordinateur** → *Se connecter* → saisissez votre mot de passe une fois (agent polkit de votre bureau) ;
@@ -339,7 +339,7 @@ The rationale behind every choice (personas, journeys, rejected options) is deta
 - If **UFW**, **Fail2Ban** or **ClamAV** is missing on the target, the relevant screen collapses to a banner offering to install it — locally as well as over SSH, without a terminal;
 - The confirmation states the **exact packages** and the **settings applied**; the operation requires root and runs in front of you (spinner + timer), every command being journaled;
 - **UFW: nothing beyond the strict minimum.** Incoming “deny”, outgoing “allow”, **only the SSH port of the connection** is opened (`comment 'SSH (Bastion)'`), then the firewall is enabled — in that order, and never enabled if the SSH rule failed. No other port (HTTP, SMB, mDNS…) is opened;
-- Fail2Ban is enabled at boot and started; ClamAV installs `clamav`, `clamav-daemon` and `clamav-freshclam`, enabled then started (a slow start does not invalidate the installation);
+- Fail2Ban is enabled at boot and started; ClamAV installs `clamav`, `clamav-daemon`, `clamav-freshclam` and `clamdscan` — the daemon's client, a separate package since Debian 11 and only *recommended* by `clamav-daemon` — enabled then started (a slow start does not invalidate the installation); if `clamdscan` is missing anyway, the scan falls back to `clamscan` and the Antivirus screen offers to add it;
 - Afterwards, the probe and the screen data are reloaded automatically.
 
 #### Access
@@ -374,8 +374,8 @@ The complete ergonomics study (personas, journeys, design system, rejected optio
 
 ```bash
 # Make executable, then run:
-chmod +x Bastion-0.4.0-x86_64.AppImage
-./Bastion-0.4.0-x86_64.AppImage
+chmod +x Bastion-0.4.1-x86_64.AppImage
+./Bastion-0.4.1-x86_64.AppImage
 ```
 
 - **This computer** → *Connect* → enter your password once (your desktop's polkit agent);
