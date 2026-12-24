@@ -1,22 +1,30 @@
 #!/usr/bin/env python3
-"""Génère UI/bastion-ui.figcraft : la maquette FigCraft de toute l'interface Bastion.
+"""Génère UI/bastion-ui.figcraft : la maquette FigCraft de toute l'interface Bastion 0.4.2.
 
-Le script construit un document FigCraft (une page par écran) à partir de la
-palette, des rayons et des libellés de l'application (0.4.2), puis rend chaque
-page en PNG dans UI/renders/ pour contrôle visuel.
+Chaque écran est dessiné **deux fois**, aux tailles de fenêtre de référence de
+l'application :
+
+- **large**   : 1040 × 820 (fenêtre par défaut), barre latérale 224 px, titre 21 px
+  avec sous-titre, barre d'état 26 px ;
+- **compact** : 620 × 900 (taille des captures de `screenshots/`), navigation basse
+  62 px + barre d'état 26 px, titre 19 px, sans sous-titre.
+
+Les grilles et les seuils responsive sont ceux de `components.rs` / `ui/mod.rs` :
+ils sont recalculés à chaque génération à partir de la largeur disponible, de sorte
+qu'on peut régénérer la maquette pour une autre taille de fenêtre :
+
+    python3 UI/generate.py --wide 1400x1000 --compact 390x844
 
 Prérequis : FigCraft 0.21+ (CLI `figcraft-cli` fourni avec l'application).
 
 Usage :
-    python3 UI/generate.py                       # utilise FIGCRAFT_CLI ou ~/Applications/FigCraft
+    python3 UI/generate.py
     FIGCRAFT_CLI=/chemin/vers/figcraft-cli python3 UI/generate.py
-
-Le fichier produit est modifiable dans FigCraft (couches, auto layout,
-variables de couleur) ; relancer ce script le regenère à l'identique.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -25,1147 +33,766 @@ import sys
 import tempfile
 from pathlib import Path
 
+import bastion_ui as ui
+from bastion_ui import *  # noqa: F401,F403 — bibliothèque de maquette (palette, composants, coquille)
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 OUT_FILE = HERE / "bastion-ui.figcraft"
 RENDERS = HERE / "renders"
 SVG = HERE / "svg"
 
-# ── Typographie ──────────────────────────────────────────────────────────────
-# IBM Plex Sans / Mono : les polices embarquées par Bastion, présentes sur le
-# poste. Repli sur la police système si absentes.
-UI_FONT = "IBM Plex Sans"
-MONO_FONT = "IBM Plex Mono"
-
-# ── Géométrie (identique à crates/bastion/src/theme.rs) ──────────────────────
-R_INPUT = 8
-R_BUTTON = 9
-R_CARD = 13
-BTN_H = 34.0
-FIELD_H = 34.0
-
-SCREEN_W = 420
-SCREEN_H = 860
-PAD = 16
-GAP = 12
-
-
-GLYPHS = {
-    "Connexion": "➜",
-    "Pare-feu": "⛨",
-    "Fail2Ban": "⚖",
-    "Antivirus": "✚",
-    "Entretien": "⏱",
-    "Journal": "▤",
-    "Paramètres": "⚙",
-    "Local": "⌂",
-    "SSH": "➜",
+SUBTITLES = {
+    "Connexion": "Choisissez la machine à administrer : cet ordinateur ou un hôte distant.",
+    "Pare-feu": "État du pare-feu UFW, politiques par défaut et règles en vigueur.",
+    "Fail2Ban": "Service, prisons actives et adresses bannies, avec actions de bannissement.",
+    "Antivirus": "Gestion ClamAV : services, bases de signatures, analyses à la demande",
+    "Entretien": "Nettoyage de routine d'un Linux Debian : mesurer, nettoyer, mesurer.",
+    "Journal": "Chaque commande passée au système, avec son résultat. Rien ne s'exécute en silence.",
+    "Paramètres": "Apparence, actualisation automatique et emplacement des fichiers.",
 }
 
 
-def icon(label: str, size: float = 18, color: str = "text/secondary", active: bool = False) -> dict:
-    """Icône typographique monochrome (DejaVu Sans) — à remplacer par l'ensemble
-    d'icônes de l'application quand on l'intègre dans le code."""
-    return T(
-        GLYPHS.get(label, "•"),
-        size,
-        400,
-        "accent/primary" if active else color,
-        family="DejaVu Sans",
-        inline=True,
-        name=f"Icône {label}",
-    )
+# ── Petits assemblages réutilisés ────────────────────────────────────────────
+def icon_title(icon_name, title, badge_text=None, title_size=16):
+    tile = F("Tuile icône", [icon(icon_name, 20, "accent/primary")], w=38, h=38,
+             layout="horizontal", main="center", cross="center", fill="accent/soft",
+             radius=11, sizingH="fixed", sizingV="fixed")
+    left = row([tile, T(title, title_size, "semibold", "text/primary", inline=True)],
+               gap=12, main="min", sizingH="hug")
+    if badge_text:
+        return row([left, badge(badge_text, "neutral")], gap=8, main="spaceBetween")
+    return left
 
 
-def col(name: str) -> dict:
-    """Référence à une variable de couleur de la collection « Bastion »."""
-    return {"$var": name}
+def fixed_width(node, width):
+    node["width"] = width
+    node["props"]["sizingH"] = "fixed"
+    return node
 
 
-def blend(fg: str, bg: str, t: float) -> str:
-    """Mélange identique à components::blend (fg * t + bg * (1 - t))."""
-    fg = fg.lstrip("#")
-    bg = bg.lstrip("#")
-    out = []
-    for i in (0, 2, 4):
-        a = int(fg[i : i + 2], 16)
-        b = int(bg[i : i + 2], 16)
-        out.append(round(a * t + b * (1 - t)))
-    return "#%02X%02X%02X" % tuple(out)
+def slider() -> dict:
+    fill = F("Rempli", [], w=24, h=4, fill="accent/primary", radius=2,
+             sizingH="fixed", sizingV="fixed")
+    track = F("Piste", [], h=4, fill="border/default", radius=2,
+              sizingH="fill", sizingV="fixed")
+    knob = R(18, 18, fill="surface/card", stroke="border/strong", radius=9,
+             name="Curseur", x=15, y=1, absolute=True)
+    return F("Curseur", [fill, track, knob], h=20, layout="horizontal", gap=0,
+             cross="center", sizingH="fill", sizingV="fixed")
 
 
-# Palette claire (theme.rs, Palette::new(Light)). Les variantes « soft »
-# reproduisent Palette::soft (blend avec la carte à 12 % en clair, 20 % en sombre).
-LIGHT = {
-    "bg": "#F2EDE9",
-    "chrome": "#FAF7F4",
-    "card": "#FFFFFF",
-    "cardHover": "#F6F0EC",
-    "field": "#FAF7F4",
-    "border": "#E6DBD3",
-    "borderStrong": "#D3C4BA",
-    "text": "#1F1A17",
-    "textSecondary": "#6F625A",
-    "accent": "#B4532F",
-    "accentHover": "#9C4526",
-    "onAccent": "#FFFFFF",
-    "success": "#0F7B57",
-    "warning": "#A15C07",
-    "danger": "#B4233C",
-    "rowAlt": "#FAF6F3",
-}
-DARK = {
-    "bg": "#141110",
-    "chrome": "#0E0B0A",
-    "card": "#1E1917",
-    "cardHover": "#282120",
-    "field": "#171312",
-    "border": "#352C28",
-    "borderStrong": "#463A34",
-    "text": "#F5EFEB",
-    "textSecondary": "#A99A90",
-    "accent": "#E38B66",
-    "accentHover": "#F0A184",
-    "onAccent": "#1B0F09",
-    "success": "#57D9A3",
-    "warning": "#F5C264",
-    "danger": "#FF8095",
-    "rowAlt": "#181413",
-}
+def value_box(text, width=90) -> dict:
+    return F(f"Valeur {text}", [T(text, BODY, "regular", "text/primary", inline=True)],
+             w=width, h=BTN_H, layout="horizontal", main="center", cross="center",
+             fill="surface/card", stroke="border/default", radius=R_INPUT,
+             sizingH="fixed", sizingV="fixed")
 
-# Noms de variables → (rôle, couleurs clair/sombre, teinte « soft » ou None)
-VARIABLES = [
-    ("surface/bg", None, "bg"),
-    ("surface/chrome", None, "chrome"),
-    ("surface/card", None, "card"),
-    ("surface/cardHover", None, "cardHover"),
-    ("surface/field", None, "field"),
-    ("surface/rowAlt", None, "rowAlt"),
-    ("border/default", None, "border"),
-    ("border/strong", None, "borderStrong"),
-    ("text/primary", None, "text"),
-    ("text/secondary", None, "textSecondary"),
-    ("text/onAccent", None, "onAccent"),
-    ("accent/primary", None, "accent"),
-    ("accent/hover", None, "accentHover"),
-    ("accent/soft", "accent", "accent"),
-    ("status/success", None, "success"),
-    ("status/successSoft", "success", "success"),
-    ("status/warning", None, "warning"),
-    ("status/warningSoft", "warning", "warning"),
-    ("status/danger", None, "danger"),
-    ("status/dangerSoft", "danger", "danger"),
+
+def gauge(fraction, width, color) -> dict:
+    return F("Jauge", [R(width, 10, fill="border/default", radius=5),
+                       R(width * fraction, 10, fill=color, radius=5)],
+             w=width, h=10, fill="none", sizingH="fixed", sizingV="fixed")
+
+
+def kv_row(pairs, widths, gap=10):
+    """Ligne clé/valeur : libellés SMALL secondaire, valeurs monospace."""
+    kids = []
+    for (label, value), w in zip(pairs, widths):
+        kids.append(cell(label, w[0], SMALL, "regular", "text/secondary"))
+        kids.append(cell(value, w[1], MONO_SIZE, "mono_medium", "text/primary"))
+    return row(kids, gap=gap, main="min", cross="center")
+
+
+# ── Connexion ────────────────────────────────────────────────────────────────
+def local_card() -> dict:
+    return card("Carte Cette machine", stack([
+        icon_title("COMPUTER", "Cette machine", "LOCAL"),
+        row([tool_pill("ufw", "0.36.2"), tool_pill("Fail2Ban", "v1.1.1")],
+            gap=8, main="min", sizingH="hug"),
+        button("Se connecter", "primary", icon_name="POWER", full=True),
+        T("Une fenêtre de mot de passe apparaîtra une seule fois pour la session.",
+          SMALL, "regular", "text/secondary"),
+    ], M))
+
+
+def ssh_card() -> dict:
+    return card("Carte À distance (SSH)", stack([
+        icon_title("TERMINAL_SSH", "À distance (SSH)", "SSH"),
+        field("Hôte", placeholder="Adresse IP ou nom DNS"),
+        row([field("Port", value="22", width=92),
+             field("Utilisateur", placeholder="root, admin…")],
+            gap=8, main="min", cross="min"),
+        T("Authentification", SMALL, "medium", "text/secondary", inline=True),
+        segmented(["Mot de passe", "Clé privée"], 0, full=True),
+        password_field("Mot de passe"),
+        button("Se connecter", "primary", icon_name="LOGIN", full=True, disabled=True),
+        T("L'empreinte de la clé du serveur sera vérifiée à la première connexion.",
+          SMALL, "regular", "text/secondary"),
+        link("Options de connexion", "EXPAND_MORE"),
+    ], M))
+
+
+def page_connect(compact, avail):
+    blocks = [tile_grid([local_card(), ssh_card()], avail, 340),
+              T("Les mots de passe ne sont jamais écrits sur le disque. En local, une seule "
+                "authentification root est demandée par session (polkit). En SSH, l'empreinte "
+                "de la clé du serveur est vérifiée à la première connexion.",
+                SMALL, "regular", "text/secondary")]
+    return blocks
+
+
+# ── Pare-feu ─────────────────────────────────────────────────────────────────
+RULE_ROWS = [
+    ("1", "Autoriser", "Anywhere", "443/tcp", "Entrée", "HTTPS", "IPv4"),
+    ("2", "Autoriser", "Anywhere", "22/tcp", "Entrée", "SSH", "IPv4"),
+    ("3", "Autoriser", "192.168.1.0/24", "8000:8010/tcp", "Entrée", "Lab", "IPv4"),
+    ("4", "Bloquer", "203.0.113.42", "Anywhere", "Entrée", "—", "IPv4"),
+    ("5", "Rejeter", "198.51.100.7", "Anywhere", "Entrée", "—", "IPv4"),
+    ("6", "Limiter", "Anywhere", "25/tcp", "Sortie", "SMTP", "IPv6"),
+    ("7", "Autoriser", "Anywhere", "Anywhere", "Routage", "—", "IPv4"),
 ]
+ACTION_TONE = {"Autoriser": "success", "Bloquer": "danger",
+               "Rejeter": "warning", "Limiter": "accent"}
 
 
-def variable_commands() -> list[dict]:
-    cmds = [
-        {
-            "command": "variable.createCollection",
-            "params": {"name": "Bastion", "modes": ["Light", "Dark"]},
-        }
-    ]
-    for name, soft_of, key in VARIABLES:
-        if soft_of is None:
-            light, dark = LIGHT[key], DARK[key]
-        else:
-            # Palette::soft : blend(teinte, carte, 0.12 clair / 0.20 sombre)
-            light = blend(LIGHT[soft_of], LIGHT["card"], 0.12)
-            dark = blend(DARK[soft_of], DARK["card"], 0.20)
-        cmds.append(
-            {
-                "command": "variable.create",
-                "params": {
-                    "collection": "Bastion",
-                    "name": name,
-                    "type": "color",
-                    "values": {"Light": light, "Dark": dark},
-                },
-            }
-        )
-    return cmds
-
-
-# ── Constructeurs de couches ─────────────────────────────────────────────────
-def node(
-    type_: str,
-    name: str | None = None,
-    children: list[dict] | None = None,
-    props: dict | None = None,
-    **geom,
-) -> dict:
-    """Paramètres d'un `node.create` (les enfants sont des paramètres, sans `command`)."""
-    p: dict = {"type": type_}
-    if name:
-        p["name"] = name
-    p.update({k: v for k, v in geom.items() if v is not None})
-    if props:
-        p["props"] = props
-    if children:
-        p["children"] = children
-    return p
-
-
-def cmd_node(params: dict) -> dict:
-    return {"command": "node.create", "params": params}
-
-
-def T(
-    text: str,
-    size: float = 14,
-    weight: int = 400,
-    color: str | dict = "text/primary",
-    name: str | None = None,
-    family: str = UI_FONT,
-    inline: bool = False,
-    **extra,
-) -> dict:
-    """Texte. Par défaut il remplit la largeur de son parent (retour à la ligne) ;
-    `inline=True` laisse la largeur au contenu (libellés de boutons, cellules…)."""
-    props = {
-        "fontSize": size,
-        "fontWeight": weight,
-        "fontFamily": family,
-        "fill": col(color) if isinstance(color, str) else color,
-    }
-    if not inline:
-        props["sizingH"] = "fill"
-    props.update(extra)
-    return node("text", name=name, props=props, text=text)
-
-
-def R(
-    w: float,
-    h: float,
-    fill: dict | str | None = None,
-    radius: float = 0,
-    stroke: dict | str | None = None,
-    weight: float = 1,
-    name: str | None = None,
-    **extra,
-) -> dict:
-    props = {"cornerRadius": radius}
-    if fill is not None:
-        props["fill"] = fill
-    if stroke is not None:
-        props["stroke"] = stroke
-        props["strokeWeight"] = weight
-    props.update(extra)
-    return node("rectangle", name=name, width=w, height=h, props=props)
-
-
-def F(
-    name: str,
-    children: list[dict],
-    w: float | None = None,
-    h: float | None = None,
-    x: float | None = None,
-    y: float | None = None,
-    props: dict | None = None,
-) -> dict:
-    return node("frame", name=name, children=children, props=props, width=w, height=h, x=x, y=y)
-
-
-def card(
-    name: str,
-    children: list[dict],
-    pad: float = PAD,
-    gap: float = GAP,
-    fill="surface/card",
-    stroke="border/default",
-    radius: float = R_CARD,
-    title: str | None = None,
-    **extra,
-) -> dict:
-    if title:
-        children = [T(title, 16, 600, "text/primary", inline=True, name="Titre de carte")] + list(children)
-    props = {
-        "fill": col(fill),
-        "cornerRadius": radius,
-        "stroke": col(stroke),
-        "strokeWeight": 1,
-        "layout": "vertical",
-        "gap": gap,
-        "padding": pad,
-        "sizingH": "fill",
-        "sizingV": "hug",
-    }
-    props.update(extra)
-    return F(name, children, props=props)
-
-
-def row(
-    children: list[dict],
-    gap: float = 8,
-    main: str = "spaceBetween",
-    cross: str = "center",
-    name: str | None = None,
-    **extra,
-) -> dict:
-    props = {
-        "layout": "horizontal",
-        "gap": gap,
-        "mainAlign": main,
-        "crossAlign": cross,
-        "sizingH": "fill",
-        "sizingV": "hug",
-    }
-    props.update(extra)
-    return F(name or "Ligne", children, props=props)
-
-
-def button(
-    label: str,
-    primary: bool = True,
-    width: float | None = None,
-    name: str | None = None,
-    full: bool = False,
-) -> dict:
-    fill = col("accent/primary") if primary else col("surface/field")
-    text_color = col("text/onAccent") if primary else col("text/primary")
-    stroke = None if primary else col("border/default")
-    props = {
-        "fill": fill,
-        "cornerRadius": R_BUTTON,
-        "layout": "horizontal",
-        "gap": 6,
-        "padding": [0, 12, 0, 12],
-        "mainAlign": "center",
-        "crossAlign": "center",
-        "sizingH": "fill" if (width or full) else "hug",
-        "sizingV": "fixed",
-        "height": BTN_H,
-    }
-    if stroke is not None:
-        props["stroke"] = stroke
-        props["strokeWeight"] = 1
-    if width:
-        props["width"] = width
-    return F(
-        name or f"Bouton {label}",
-        [T(label, 13, 600, text_color, inline=True, textAlign="center")],
-        props=props,
-    )
-
-
-def field(label: str, placeholder: str, width: float | None = None, name: str | None = None) -> dict:
-    input_props = {
-        "fill": col("surface/field"),
-        "stroke": col("border/default"),
-        "strokeWeight": 1,
-        "cornerRadius": R_INPUT,
-        "height": FIELD_H,
-        "layout": "horizontal",
-        "padding": [0, 10, 0, 10],
-        "crossAlign": "center",
-        "sizingV": "fixed",
-    }
-    if width:
-        input_props["width"] = width
+def rules_table(card_inner):
+    wide = card_inner >= 640
+    if wide:
+        headers = ["#", "Action", "De", "Vers / Port", "Sens", "Commentaire", "IP"]
+        widths = [24, 84, 110, 140, 56, 140, 48]
     else:
-        input_props["sizingH"] = "fill"
-    return F(
-        name or f"Champ {label}",
-        [
-            T(label, 12, 600, "text/secondary"),
-            F(
-                f"Saisie {label}",
-                [T(placeholder, 13, 400, "text/secondary")],
-                props=input_props,
-            ),
-        ],
-        props={"layout": "vertical", "gap": 6, "sizingH": "fill", "sizingV": "hug"},
-    )
+        headers = ["#", "Action", "Vers / Port", "Sens"]
+        widths = [24, 84, 200, 60]
+    rows = []
+    for number, action, source, target, direction, comment, ip in RULE_ROWS:
+        values = [number, badge(action, ACTION_TONE[action])]
+        if wide:
+            values.append(source)
+        values += [target, direction]
+        if wide:
+            values += [comment, badge(ip, "accent" if ip == "IPv6" else "neutral")]
+        rows.append(values)
+    return table(headers, widths, rows, gap=10, row_h=38, right_width=30,
+                 right_icon="DELETE", zebra=True, name="Tableau des règles")
 
 
-def badge(label: str, fill: str = "accent/soft", color: str = "accent/primary") -> dict:
-    return F(
-        f"Badge {label}",
-        [T(label, 11, 600, color, inline=True)],
-        props={
-            "fill": col(fill),
-            "cornerRadius": 6,
-            "padding": [0, 8, 0, 8],
-            "height": 22,
-            "layout": "horizontal",
-            "crossAlign": "center",
-            "sizingH": "hug",
-            "sizingV": "fixed",
-        },
-    )
+def page_firewall(compact, avail):
+    inner = avail - 32
+    status_card = card("Carte État du pare-feu", [
+        row([row([status_dot(9, "success"),
+                  T("Actif", 16, "semibold", "text/primary", inline=True)],
+                 gap=8, main="min", sizingH="hug"), switch(True)],
+            gap=12, main="spaceBetween", cross="center"),
+        vspace(4),
+        T("Service UFW · active", SMALL, "regular", "text/secondary", inline=True),
+        vspace(M), hline(), vspace(M),
+        row([button("Rapport", "ghost", icon_name="TERMINAL"),
+             button("Recharger", "ghost", icon_name="RESTART"),
+             button("Réinitialiser…", "quiet")],
+            gap=8, main="min", sizingH="hug"),
+    ], title="État du pare-feu", actions=card_actions(
+        icon_button("REFRESH"), T("il y a 4 s", MICRO, "regular", "text/secondary", inline=True),
+        T("ufw 0.36.2", MICRO, "mono", "text/secondary", inline=True)))
+
+    tiles = tile_grid([
+        stat_tile(7, "Règles", "RULE", "accent"),
+        stat_tile(5, "Autorisations", "VERIFIED_USER", "success"),
+        stat_tile(1, "Blocages", "BLOCK", "danger"),
+    ], avail, 150)
+
+    def policy(label, selected):
+        return labeled_control(label, segmented(["Autoriser", "Refuser", "Rejeter"], selected),
+                               inner, threshold=300)
+
+    policies = [policy("Entrée", 1), policy("Sortie", 0), policy("Routage", 1)]
+    journalisation = labeled_control("Journalisation", combobox("Faible", 220),
+                                     inner, threshold=300)
+    if avail >= 760:
+        col_w = (inner - M) / 2
+        left = F("Politiques", stack(policies, M), layout="vertical", gap=0,
+                 sizingH="fixed", sizingV="hug")
+        fixed_width(left, col_w)
+        right = F("Journalisation", [journalisation], layout="vertical", gap=0,
+                  sizingH="fixed", sizingV="hug")
+        fixed_width(right, col_w)
+        policy_body = [row([left, right], gap=M, main="min", cross="min")]
+    else:
+        policy_body = stack(policies, M) + [vspace(M), hline(), vspace(M), journalisation]
+    policies_card = card("Carte Politiques par défaut", policy_body + [
+        vspace(S),
+        T("Rejeter = refuse avec notification à l'émetteur ; Refuser = silencieux.",
+          SMALL, "regular", "text/secondary"),
+    ], title="Politiques par défaut")
+
+    rules_card = card("Carte Règles", [
+        row([search_field("Filtrer (port, adresse, commentaire…)"),
+             T("il y a 4 s", MICRO, "regular", "text/secondary", inline=True)],
+            gap=8, main="min", cross="center"),
+        vspace(S),
+        rules_table(inner),
+        vspace(S),
+        T("Le badge « v6 » signale la déclinaison IPv6 d'une règle.",
+          SMALL, "regular", "text/secondary"),
+    ], title="Règles (7)", actions=card_actions(
+        button("Ajouter une règle", "primary", icon_name="ADD"), icon_button("REFRESH")))
+
+    return [status_card, tiles, policies_card, rules_card,
+            link("Détails techniques", "EXPAND_MORE")]
 
 
-def pill(label: str, status: str = "success") -> dict:
-    return F(
-        f"Pastille {label}",
-        [T(label, 12, 600, f"status/{status}", inline=True)],
-        props={
-            "fill": col(f"status/{status}Soft"),
-            "cornerRadius": 6,
-            "padding": [0, 8, 0, 8],
-            "height": 24,
-            "layout": "horizontal",
-            "crossAlign": "center",
-            "sizingH": "hug",
-            "sizingV": "fixed",
-        },
-    )
+# ── Fail2Ban ─────────────────────────────────────────────────────────────────
+JAILS = [("sshd", 3, 42), ("nginx-http-auth", 2, 12), ("postfix-sasl", 0, 0)]
+BANNED_IPS = ["203.0.113.42", "198.51.100.7", "192.0.2.199"]
 
 
-def checkbox(label: str, checked: bool = True, name: str | None = None) -> dict:
-    box = R(
-        16,
-        16,
-        fill=col("accent/primary") if checked else col("surface/field"),
-        radius=4,
-        stroke=None if checked else col("border/strong"),
-        name="Case",
-    )
-    children = [box]
-    if checked:
-        children.append(
-            T(
-                "✓",
-                11,
-                700,
-                {"$var": "text/onAccent"},
-                family="DejaVu Sans",
-                name="Coche",
-                inline=True,
-                absolute=True,
-                x=4,
-                y=1,
-            )
-        )
-    return row(
-        [F("Case", children, w=16, h=16, props={}), T(label, 13, 400, "text/primary")],
-        gap=10,
-        main="min",
-        name=name or f"Case {label}",
-    )
+def jails_table(width):
+    name_w = max(90.0, width - 154)
+    headers = [cell("Prison", name_w, MICRO, "medium", "text/secondary"),
+               cell("Bannies", 50, MICRO, "medium", "text/secondary", align="right"),
+               cell("Échecs", 50, MICRO, "medium", "text/secondary", align="right")]
+    kids = [F("En-tête", headers + [hspace(),
+                                    F("Chevron", [], w=14, h=1, fill="none",
+                                      sizingH="fixed", sizingV="fixed")],
+              h=18, layout="horizontal", gap=8, padding=[0, 4, 0, 4], cross="center",
+              sizingH="fill", sizingV="fixed"),
+            vspace(2), hline(), vspace(2)]
+    for i, (name, banned, failed) in enumerate(JAILS):
+        selected = i == 0
+        name_cell = cell(name, name_w, LABEL, "mono_medium",
+                         "accent/primary" if selected else "text/primary")
+        banned_cell = cell(str(banned), 50, MONO_SIZE, "mono",
+                           "status/danger" if banned > 0 else "text/secondary", align="right")
+        failed_cell = cell(str(failed), 50, MONO_SIZE, "mono", "status/warning", align="right")
+        kids.append(F(f"Prison {name}",
+                      [name_cell, banned_cell, failed_cell, hspace(),
+                       icon("CHEVRON_RIGHT", 14, "text/secondary")],
+                      h=38, layout="horizontal", gap=8, padding=[0, 4, 0, 4],
+                      cross="center", fill="accent/soft" if selected else "none",
+                      radius=8 if selected else 0, sizingH="fill", sizingV="fixed"))
+        if i + 1 < len(JAILS):
+            kids.append(vspace(5))
+    return F("Tableau des prisons", kids, layout="vertical", gap=0,
+             sizingH="fill", sizingV="hug")
 
 
-def switch(on: bool = True, name: str | None = None) -> dict:
-    track = R(
-        34,
-        20,
-        fill=col("accent/primary") if on else col("border/strong"),
-        radius=10,
-        name="Piste",
-    )
-    knob = R(
-        16,
-        16,
-        fill=col("text/onAccent") if on else col("surface/card"),
-        radius=8,
-        name="Curseur",
-        x=16 if on else 2,
-        y=2,
-    )
-    return F(name or "Interrupteur", [track, knob], w=34, h=20, props={})
+def prisons_card(width) -> dict:
+    return card("Carte Prisons", [
+        search_field("Filtrer les prisons"),
+        vspace(S),
+        jails_table(width - 32),
+    ], title="Prisons (3)", actions=card_actions(icon_button("REFRESH")))
 
 
-def kv(label: str, value: str, value_color: str = "text/primary") -> dict:
-    return row(
-        [
-            T(label, 13, 400, "text/secondary", inline=True),
-            T(value, 13, 500, value_color, inline=True, textAlign="right"),
-        ],
-        gap=12,
-        name=f"{label} : {value}",
-    )
+def jail_detail_card(width) -> dict:
+    inner = width - 32
+    kv_widths = [(110, 60), (90, 80)]
+    params = F("Paramètres", [
+        kv_row([("Échecs actuels :", "42"), ("Total :", "1284")], kv_widths),
+        vspace(7),
+        kv_row([("maxretry :", "5"), ("bantime", "1h")], kv_widths),
+        vspace(7),
+        kv_row([("findtime", "10m"), ("", "")], kv_widths),
+    ], layout="vertical", gap=0, sizingH="fill", sizingV="hug")
+    ban_field = field("", placeholder="Adresse IP à bannir", width=260, mono=True)
+    return card("Carte Prison sshd", [
+        params,
+        vspace(2),
+        row([T("Surveille :", SMALL, "regular", "text/secondary", inline=True),
+             T("/var/log/auth.log", MONO_SIZE, "mono", "text/primary", inline=True)],
+            gap=8, main="min", cross="center", sizingH="hug"),
+        vspace(M), hline(), vspace(M),
+        row([ban_field, button("Bannir", "primary", icon_name="BAN", disabled=True)],
+            gap=10, main="min", cross="center", sizingH="hug"),
+        vspace(M),
+        row([section_label("IP BANNIES (3)"), hspace(), icon_button("COPY", size=26, glyph=14)],
+            gap=8, main="min", cross="center"),
+        vspace(XS),
+        *stack([row([T(ip, MONO_SIZE, "mono", "text/primary", inline=True), hspace(),
+                     icon_button("RESTORE", size=24, glyph=12)],
+                    gap=8, main="min", cross="center", h=30, sizingV="fixed")
+                for ip in BANNED_IPS], gap=4),
+    ], title="Prison « sshd »", actions=card_actions(
+        icon_button("REFRESH"), icon_button("SYNC"),
+        T("il y a 6 s", MICRO, "regular", "text/secondary", inline=True)))
 
 
-def table(headers: list[str], widths: list[float], rows: list[list[str]]) -> dict:
-    """Tableau simple : en-tête + lignes, colonnes à largeur fixe."""
-    header_cells = [
-        T(h, 11, 600, "text/secondary", name=f"Col {h}")
-        for h, w in zip(headers, widths)
-    ]
-    header_row = F(
-        "En-tête",
-        header_cells,
-        props={
-            "layout": "horizontal",
-            "gap": 8,
-            "padding": [0, 8, 0, 8],
-            "sizingH": "fill",
-            "sizingV": "hug",
-        },
-    )
-    # largeurs explicites : chaque cellule porte sa largeur
-    for cell, w in zip(header_cells, widths):
-        cell["props"]["width"] = w
-        cell["props"]["sizingH"] = "fixed"
+def page_fail2ban(compact, avail):
+    tiles = tile_grid([
+        stat_tile(3, "prisons", "SHIELD", "accent"),
+        stat_tile(5, "bannies", "BAN", "danger"),
+        stat_tile(54, "Échecs", "TIMER", "warning"),
+    ], avail, 150)
+    service_card = card("Carte Service Fail2Ban", [
+        row([status_dot(8, "success"),
+             T("Service", BODY, "medium", "text/primary", inline=True),
+             badge("active", "success")], gap=8, main="min", sizingH="hug"),
+        vspace(S),
+        row([button("Redémarrer", "ghost", icon_name="RESTART"),
+             button("Arrêter", "ghost"),
+             button("Recharger", "soft", icon_name="SYNC"),
+             F("Espace", [], w=10, h=1, fill="none", sizingH="fixed", sizingV="fixed"),
+             T("Toutes les IP", SMALL, "medium", "accent/primary", inline=True),
+             T("Journal", SMALL, "medium", "accent/primary", inline=True)],
+            gap=8, main="min", sizingH="hug"),
+    ], title="Service Fail2Ban",
+        actions=card_actions(T("il y a 4 s", MICRO, "regular", "text/secondary", inline=True)))
+    policy_card = card("Carte Politique recommandée", [
+        T("Réglages Fail2Ban pensés pour un ordinateur à usage quotidien.",
+          SMALL, "regular", "text/secondary"),
+        vspace(S),
+        row([icon("CHECK", 14, "text/secondary"),
+             T("4 essais ratés en 10 minutes suffisent à bannir · Bannissement d'une heure, "
+               "doublé à chaque récidive jusqu'à une semaine · Prison sshd activée · la machine "
+               "elle-même n'est jamais bannie", SMALL, "regular", "text/primary")],
+            gap=6, main="min", cross="min"),
+        vspace(S),
+        T("En vigueur : bannissement 10 min · fenêtre 10 min · 5 essais",
+          MICRO, "regular", "text/secondary"),
+        vspace(M),
+        button("Appliquer", "primary"),
+    ], title="Politique recommandée", actions=card_actions(
+        T("il y a 9 s", MICRO, "regular", "text/secondary", inline=True),
+        badge("Réglages d'origine du système", "warning")))
+    if avail >= 760:
+        left_w = max(avail * 0.4 - 6, 260)
+        right_w = avail - left_w - M
+        prisons_detail = row([fixed_width(prisons_card(left_w), left_w),
+                              fixed_width(jail_detail_card(right_w), right_w)],
+                             gap=M, main="min", cross="min")
+    else:
+        prisons_detail = F("Prisons et détail", stack(
+            [prisons_card(avail), jail_detail_card(avail)], M),
+            layout="vertical", gap=0, sizingH="fill", sizingV="hug")
+    return [tiles, service_card, policy_card, prisons_detail]
+
+
+# ── Antivirus ────────────────────────────────────────────────────────────────
+def clam_service_row(name, since) -> dict:
+    return F(f"Service {name}", [
+        row([status_dot(8, "success"),
+             T(name, LABEL, "mono_medium", "text/primary", inline=True),
+             badge("active", "success"),
+             T(since, MICRO, "regular", "text/secondary", inline=True)],
+            gap=8, main="min", sizingH="hug"),
+        vspace(XS),
+        row([button("Redémarrer", "ghost"), button("Arrêter", "ghost")],
+            gap=8, main="min", sizingH="hug"),
+    ], layout="vertical", gap=0, sizingH="fill", sizingV="hug")
+
+
+def services_card() -> dict:
+    return card("Carte Services ClamAV", [
+        clam_service_row("clamav-daemon", "il y a 4 s"),
+        vspace(M), hline(), vspace(M),
+        clam_service_row("clamav-freshclam", "il y a 9 s"),
+    ], title="Services ClamAV", actions=card_actions(icon_button("REFRESH")))
+
+
+def bases_card(narrow) -> dict:
     body = []
-    for i, r in enumerate(rows):
-        cells = []
-        for value, w in zip(r, widths):
-            cells.append(T(value, 12, 400, "text/primary", name=f"Cell {w}"))
-            cells[-1]["props"]["width"] = w
-            cells[-1]["props"]["sizingH"] = "fixed"
-        body.append(
-            F(
-                f"Ligne {i + 1}",
-                cells,
-                props={
-                    "layout": "horizontal",
-                    "gap": 8,
-                    "padding": [6, 8, 6, 8],
-                    "sizingH": "fill",
-                    "sizingV": "hug",
-                    "fill": col("surface/rowAlt") if i % 2 else col("surface/card"),
-                    "cornerRadius": 6,
-                },
-            )
-        )
-    return F(
-        "Tableau",
-        [header_row] + body,
-        props={"layout": "vertical", "gap": 2, "sizingH": "fill", "sizingV": "hug"},
-    )
+    if narrow:
+        body += [button("Mettre à jour", "primary", icon_name="UPDATE"), vspace(S)]
+    body += [
+        F("Bases", stack([
+            row([cell("Moteur", 110, SMALL, "regular", "text/secondary"),
+                 T("ClamAV 1.4.3", MONO_SIZE, "mono", "text/primary", inline=True)],
+                gap=10, main="min", cross="center", sizingH="hug"),
+            row([cell("Signatures", 110, SMALL, "regular", "text/secondary"),
+                 T("2 861 247", MONO_SIZE, "mono_medium", "text/primary", inline=True)],
+                gap=10, main="min", cross="center", sizingH="hug"),
+            row([cell("Date des bases", 110, SMALL, "regular", "text/secondary"),
+                 T("12 déc. 2025", MONO_SIZE, "mono", "text/primary", inline=True)],
+                gap=10, main="min", cross="center", sizingH="hug"),
+        ], 8), layout="vertical", gap=0, sizingH="fill", sizingV="hug"),
+        vspace(M), hline(), vspace(M),
+        row([button("Journal clamd", "quiet", icon_name="ARTICLE"),
+             button("Journal freshclam", "quiet", icon_name="ARTICLE")],
+            gap=8, main="min", sizingH="hug"),
+    ]
+    actions = [T("il y a 9 s", MICRO, "regular", "text/secondary", inline=True),
+               icon_button("REFRESH")]
+    if not narrow:
+        actions.append(button("Mettre à jour", "primary", icon_name="UPDATE"))
+    return card("Carte Bases de signatures", body, title="Bases de signatures",
+                actions=card_actions(*actions))
 
 
-NAV_ITEMS = [
-    ("Connexion", True),
-    ("Pare-feu", False),
-    ("Fail2Ban", False),
-    ("Antivirus", False),
-    ("Entretien", False),
-    ("Journal", False),
-    ("Paramètres", False),
+def page_antivirus(compact, avail):
+    cols = max(1, min(2, int((avail + 8) // 368)))  # tile_grid(min_tile_w=360, 2 cartes)
+    card_w = avail if cols == 1 else (avail - 8) / 2
+    narrow = card_w < 560
+    services_bases = tile_grid([services_card(), bases_card(narrow)], avail, 360)
+    inner = avail - 32
+    field_w = max(inner - 330, 160) if inner >= 560 else max(inner - 8, 160)
+    scan_card = card("Carte Analyse antivirus", [
+        T("Chemin à analyser", SMALL, "medium", "text/secondary", inline=True),
+        vspace(6),
+        row([field("", placeholder="Chemin absolu, ex. /home/moi/Téléchargements",
+                   width=field_w, mono=True),
+             button("Parcourir…", "soft", icon_name="FOLDER"),
+             button("Analyser", "primary", icon_name="SEARCH", width=150)],
+            gap=8, main="min", cross="center", sizingH="hug"),
+        vspace(S),
+        T("Via le démon ClamAV quand il est actif (rapide), sinon autonome. Lecture seule : "
+          "aucun fichier n'est modifié ni supprimé.", SMALL, "regular", "text/secondary"),
+        vspace(XS),
+        checkbox_row("Limiter l'analyse à 70 % du processeur", checked=True),
+        vspace(XS),
+        T("Scope systemd (CPUQuota=70 %) : l'analyse se fait alors en autonome, le démon "
+          "analysant dans son propre service. Exige les droits root sur la cible ; clamscan "
+          "n'utilise qu'un cœur.", SMALL, "regular", "text/secondary"),
+        vspace(M),
+        F("Dernière analyse", [
+            row([icon("CHECK_CIRCLE", 16, "status/success"),
+                 T("Dernière analyse", SMALL, "medium", "text/primary", inline=True),
+                 T("Aucune menace détectée", SMALL, "regular", "text/primary", inline=True),
+                 hspace(),
+                 T("il y a 2 min", MICRO, "regular", "text/secondary", inline=True)],
+                gap=8, main="min", cross="center"),
+        ], layout="vertical", gap=0, padding=12, fill="surface/field", radius=10,
+            sizingH="fill", sizingV="hug"),
+    ], title="Analyse antivirus")
+    return [services_bases, scan_card]
+
+
+# ── Entretien ────────────────────────────────────────────────────────────────
+ROUTINES = [
+    ("SYSTÈME ET PAQUETS", [
+        ("Cache des paquets", "812,4 Mo", True, None),
+        ("Paquets orphelins", "3 paquets", True, None),
+        ("Anciens noyaux", "2 noyaux", True, "noyau en cours : 6.12.0-1"),
+    ]),
+    ("JOURNAUX ET FICHIERS TEMPORAIRES", [
+        ("Journaux systemd", "1,2 Go", True, "retention"),
+        ("Fichiers temporaires", "240,1 Mo", True, None),
+    ]),
+    ("PAQUETS UNIVERSELS ET CONTENEURS", [
+        ("Révisions Snap", "2 révisions", True, "révisions désactivées : 1, 3"),
+        ("Flatpak", "absent", False, None),
+        ("Docker", "présent", False, None),
+    ]),
+    ("SESSION UTILISATEUR", [
+        ("Corbeille", "128,5 Mo", True, None),
+        ("Caches utilisateur", "654,2 Mo", True, None),
+    ]),
 ]
 
 
-def nav_bar(active: str) -> dict:
-    items = []
-    for label, _ in NAV_ITEMS:
-        is_active = label == active
-        tile = icon(label, 16, active=is_active)
-        items.append(
-            F(
-                f"Onglet {label}",
-                [
-                    tile,
-                    T(
-                        label,
-                        10,
-                        600 if is_active else 400,
-                        "accent/primary" if is_active else "text/secondary",
-                        inline=True,
-                        textAlign="center",
-                    ),
-                ],
-                w=SCREEN_W / len(NAV_ITEMS),
-                props={
-                    "layout": "vertical",
-                    "gap": 4,
-                    "padding": [4, 2, 4, 2],
-                    "cornerRadius": 8,
-                    "fill": col("accent/soft") if is_active else col("surface/card"),
-                    "crossAlign": "center",
-                    "sizingV": "fixed",
-                    "height": 52,
-                },
-            )
-        )
-    return F(
-        "Navigation",
-        items,
-        props={
-            "layout": "horizontal",
-            "gap": 0,
-            "padding": [6, 0, 6, 0],
-            "fill": col("surface/chrome"),
-            "stroke": col("border/default"),
-            "strokeWeight": 1,
-            "sizingH": "fill",
-            "sizingV": "fixed",
-            "height": 64,
-        },
-    )
+def routine_block(label, value, checked, note) -> list:
+    kids = [checkbox_row(label, value=value, checked=checked)]
+    if note == "retention":
+        note_row = row([T("Conserver", MICRO, "medium", "text/secondary", inline=True),
+                        chip("7 j", True), chip("14 j"), chip("30 j")],
+                       gap=6, main="min", cross="center", sizingH="hug")
+        kids += [vspace(4), F("Rétention indentée", [note_row], layout="vertical", gap=0,
+                              padding=[0, 0, 0, 38], sizingH="fill", sizingV="hug")]
+    elif note:
+        kids += [vspace(4), F("Note indentée",
+                              [T(note, MICRO, "regular", "text/secondary", inline=True)],
+                              layout="vertical", gap=0,
+                              padding=[0, 0, 0, 38], sizingH="fill", sizingV="hug")]
+    return kids
 
 
-def status_bar(text: str) -> dict:
-    return F(
-        "Barre d'état",
-        [T(text, 11, 500, "text/secondary", inline=True)],
-        props={
-            "layout": "horizontal",
-            "padding": [0, 12, 0, 12],
-            "crossAlign": "center",
-            "fill": col("surface/chrome"),
-            "sizingH": "fill",
-            "sizingV": "fixed",
-            "height": 26,
-        },
-    )
-
-
-def screen(title: str, subtitle: str | None, blocks: list[dict], active: str, status: str) -> list[dict]:
-    """Une page : titre, sous-titre, blocs, barre d'état et navigation."""
-    content_children = [T(title, 24, 700, "text/primary", name="Titre")]
-    if subtitle:
-        content_children.append(T(subtitle, 13, 400, "text/secondary", name="Sous-titre"))
-    content_children.extend(blocks)
-    content = F(
-        "Contenu",
-        content_children,
-        props={
-            "layout": "vertical",
-            "gap": GAP,
-            "padding": PAD,
-            "sizingH": "fill",
-            "sizingV": "hug",
-            "overflow": "both",
-        },
-    )
-    frame = F(
-        title,
-        [content, status_bar(status), nav_bar(active)],
-        w=SCREEN_W,
-        props={
-            "fill": col("surface/bg"),
-            "layout": "vertical",
-            "gap": 0,
-            "padding": 0,
-            "sizingH": "fixed",
-            "sizingV": "hug",
-        },
-    )
-    return [
-        {"command": "page.add", "params": {"name": title}},
-        cmd_node(frame),
+def page_maintenance(compact, avail):
+    inner = avail - 32
+    family_blocks = []
+    for section, routines in ROUTINES:
+        family_blocks += [section_label(section), vspace(6)]
+        for label, value, checked, note in routines:
+            family_blocks += routine_block(label, value, checked, note) + [vspace(4)]
+        family_blocks += [vspace(10)]
+    effect_rows = [
+        ["Cache APT", "812,4 Mo", "120,1 Mo", "− 692,3 Mo"],
+        ["Journaux", "1,2 Go", "180,0 Mo", "− 1,0 Go"],
+        ["Temporaires", "240,1 Mo", "90,0 Mo", "− 150,1 Mo"],
+        ["Espace libre", "42,3 Go", "44,1 Go", "+ 1,8 Go"],
+        ["Corbeille", "128,5 Mo", "0 o", "− 128,5 Mo"],
+        ["Caches", "654,2 Mo", "200,0 Mo", "− 454,2 Mo"],
     ]
+    return [card("Carte Éléments à nettoyer", [
+        T("Chaque routine, sa mesure et ce qu'elle supprime. Décochez ce que vous voulez "
+          "garder : les protections restent appliquées.", SMALL, "regular", "text/secondary"),
+        vspace(S),
+        T("Occupation du disque · 42,3 Go libres sur 256,0 Go",
+          SMALL, "regular", "text/secondary", inline=True),
+        vspace(4),
+        gauge(0.835, inner, "status/warning"),
+        vspace(XS),
+        row([icon("DELETE_SWEEP", 15, "text/secondary"),
+             T("Récupérable", SMALL, "regular", "text/secondary", inline=True),
+             T("1,8 Go", BODY, "semibold", "accent/primary", inline=True)],
+            gap=8, main="min", cross="center", sizingH="hug"),
+        vspace(M), hline(), vspace(M),
+        *family_blocks,
+        row([chip("Tout cocher", True), chip("Recommandée")], gap=6, main="min", sizingH="hug"),
+        vspace(6),
+        T("8 sur 10 sélectionnés", SMALL, "regular", "text/secondary", inline=True),
+        vspace(S),
+        button("Nettoyer la sélection", "primary", icon_name="DELETE_SWEEP"),
+        vspace(M), hline(), vspace(M),
+        row([icon("CHECK_CIRCLE", 13, "status/success"),
+             T("Séquence terminée", SMALL, "regular", "status/success", inline=True),
+             T("10/10", MICRO, "mono", "text/secondary", inline=True)],
+            gap=6, main="min", cross="center", sizingH="hug"),
+        vspace(M), hline(), vspace(M),
+        T("Effet du nettoyage", LABEL, "semibold", "text/primary", inline=True),
+        vspace(4),
+        T("Comparaison de deux diagnostics : ce qui a réellement été libéré.",
+          SMALL, "regular", "text/secondary"),
+        vspace(S),
+        row([T("Espace récupéré", SMALL, "regular", "text/secondary", inline=True),
+             T("1,8 Go", LABEL, "mono_medium", "status/success", inline=True)],
+            gap=8, main="min", cross="center", sizingH="hug"),
+        vspace(8),
+        table(["", "Avant", "Après", "Écart"], [140, 110, 110, 110], effect_rows,
+              gap=10, row_h=30, right_width=0, name="Tableau avant/après"),
+    ], title="Éléments à nettoyer", actions=card_actions(
+        T("il y a 4 s", MICRO, "regular", "text/secondary", inline=True),
+        button("Diagnostic", "primary", icon_name="REFRESH")))]
 
 
-# ── Écrans ───────────────────────────────────────────────────────────────────
-def page_design_system() -> list[dict]:
-    """Page « Design system » : palette, typographie, composants de référence."""
-    swatches = []
-    for name, soft_of, key in VARIABLES:
-        if soft_of is None:
-            light = LIGHT[key]
-        else:
-            light = blend(LIGHT[soft_of], LIGHT["card"], 0.12)
-        swatches.append(
-            row(
-                [
-                    R(24, 24, fill=col(name), radius=6, stroke=col("border/default"), name="Échantillon"),
-                    T(name, 12, 500, "text/primary", inline=True),
-                    T(light.upper(), 12, 400, "text/secondary", inline=True, family=MONO_FONT),
-                ],
-                gap=10,
-                main="spaceBetween",
-                name=f"Variable {name}",
-            )
-        )
-    palette = card(
-        "Palette",
-        [T("Couleurs (variables « Bastion », modes Clair / Sombre)", 13, 600)]
-        + swatches,
-    )
-    typo = card(
-        "Typographie",
-        [
-            T("Titre d'écran — 24 / 700", 24, 700),
-            T("Titre de carte — 16 / 600", 16, 600),
-            T("Corps de texte — 14 / 400", 14, 400),
-            T("Texte secondaire — 13 / 400", 13, 400, "text/secondary"),
-            T("ufw status verbose  →  Status: active", 12, 400, "text/primary", family=MONO_FONT),
-        ],
-    )
-    components = card(
-        "Composants",
-        [
-            row([badge("LOCAL"), badge("SSH", fill="surface/field", color="text/secondary")], main="min", gap=8),
-            row([pill("ufw 0.36.2"), pill("Fail2Ban v1.1.1")], main="min", gap=8),
-            row([button("Se connecter"), button("Annuler", primary=False)], main="min", gap=8),
-            field("Hôte", "Adresse IP ou nom DNS"),
-            switch(True),
-            checkbox("Limiter l'analyse à 70 % du processeur"),
-        ],
-    )
-    frame = F(
-        "Design system",
-        [palette, typo, components],
-        w=SCREEN_W,
-        props={
-            "fill": col("surface/bg"),
-            "layout": "vertical",
-            "gap": GAP,
-            "padding": PAD,
-            "sizingH": "fixed",
-            "sizingV": "hug",
-        },
-    )
-    return [cmd_node(frame)]
+# ── Journal ──────────────────────────────────────────────────────────────────
+JOURNAL_ROWS = [
+    ("10:40:23", True, "systemctl is-active ufw", "code 0"),
+    ("10:39:46", True, "ufw status verbose", "code 0"),
+    ("10:38:02", True, "fail2ban-client status sshd", "code 0"),
+    ("10:36:57", False, "fail2ban-client status", "Unable to contact the server"),
+    ("10:35:41", True, "journalctl -u fail2ban -n 20 --no-pager", "code 0"),
+    ("10:34:18", True, "ufw allow 443/tcp", "code 0"),
+    ("10:32:55", True, "journalctl -k -n 20", "code 0"),
+    ("10:31:12", True, "apt-get -s autoremove", "code 0"),
+    ("10:29:40", True, "ufw deny 8080/tcp", "code 0"),
+    ("10:28:03", False, "clamscan --version", "ERROR: Can't connect to clamdscan"),
+]
 
 
-def page_connect() -> list[dict]:
-    local = card(
-        "Cette machine",
-        [
-            row(
-                [
-                    row(
-                        [
-                            icon("Local", 20, "accent/primary"),
-                            T("Cette machine", 16, 600, inline=True),
-                        ],
-                        gap=10,
-                        main="min",
-                        name="Identité",
-                    ),
-                    badge("LOCAL"),
-                ],
-                gap=10,
-                main="spaceBetween",
-                name="En-tête local",
-            ),
-            row([pill("ufw 0.36.2"), pill("Fail2Ban v1.1.1")], main="min", gap=8),
-            button("Se connecter", full=True),
-            T("Une fenêtre de mot de passe apparaîtra une seule fois pour la session.", 12, 400, "text/secondary"),
-        ],
-    )
-    ssh = card(
-        "À distance (SSH)",
-        [
-            row(
-                [
-                    row(
-                        [
-                            icon("SSH", 20, "accent/primary"),
-                            T("À distance (SSH)", 16, 600, inline=True),
-                        ],
-                        gap=10,
-                        main="min",
-                        name="Identité",
-                    ),
-                    badge("SSH", fill="surface/field", color="text/secondary"),
-                ],
-                gap=10,
-                main="spaceBetween",
-                name="En-tête SSH",
-            ),
-            field("Hôte", "Adresse IP ou nom DNS"),
-            row(
-                [
-                    field("Port", "22", width=80),
-                    field("Utilisateur", "root, admin…"),
-                ],
-                gap=10,
-                main="min",
-            ),
-            F(
-                "Authentification",
-                [
-                    T("Authentification", 12, 600, "text/secondary"),
-                    row(
-                        [
-                            button("Mot de passe", primary=True, width=170),
-                            button("Clé privée", primary=False, width=170),
-                        ],
-                        gap=8,
-                        main="min",
-                    ),
-                ],
-                props={"layout": "vertical", "gap": 6, "sizingH": "fill", "sizingV": "hug"},
-            ),
-            field("Mot de passe", "••••••••"),
-            button("Se connecter", primary=False),
-            T("L'empreinte de la clé du serveur sera vérifiée à la première connexion.", 12, 400, "text/secondary"),
-            T("⌄ Options de connexion", 12, 600, "accent/primary"),
-        ],
-    )
-    return screen(
-        "Connexion",
-        "Choisissez la machine à administrer : cet ordinateur ou un hôte distant.",
-        [
-            local,
-            ssh,
-            T(
-                "Les mots de passe ne sont jamais écrits sur le disque. En local, une seule "
-                "authentification root est demandée par session (polkit).",
-                11,
-                400,
-                "text/secondary",
-            ),
-        ],
-        active="Connexion",
-        status="Non connecté",
-    )
-
-
-def page_firewall() -> list[dict]:
-    state = card(
-        "État du pare-feu",
-        [
-            row(
-                [
-                    T("État du pare-feu", 16, 600, inline=True),
-                    switch(True),
-                    badge("Actif", fill="status/successSoft", color="status/success"),
-                ],
-                gap=10,
-                main="min",
-            ),
-            row(
-                [button("Arrêter", primary=False), button("Redémarrer", primary=False)],
-                main="min",
-                gap=8,
-            ),
-        ],
-    )
-    policies = card(
-        "Politiques par défaut",
-        title="Politiques par défaut",
-        children=[
-            kv("Entrée", "Refuser", "status/danger"),
-            kv("Sortie", "Autoriser", "status/success"),
-            kv("Routage", "Désactivée", "text/secondary"),
-        ],
-    )
-    logging = card(
-        "Journalisation",
-        [kv("Niveau", "Complète")],
-        title="Journalisation",
-    )
-    rules = card(
-        "Règles",
-        title="Règles",
-        children=[
-            field("Filtrer", "Port, adresse, commentaire…"),
-            table(
-                ["Action", "De", "Vers / Port", "Sens"],
-                [56, 110, 90, 60],
-                [
-                    ["Autoriser", "anywhere", "22/tcp", "Entrée"],
-                    ["Autoriser", "192.168.1.0/24", "8080/tcp", "Entrée"],
-                    ["Refuser", "anywhere", "23/tcp", "Entrée"],
-                ],
-            ),
-            row(
-                [button("Ajouter", primary=True), button("Rapport", primary=False), button("Recharger", primary=False)],
-                main="min",
-                gap=8,
-            ),
-        ],
-    )
-    return screen(
-        "Pare-feu",
-        "État du pare-feu UFW, politiques par défaut et règles en vigueur.",
-        [state, policies, logging, rules],
-        active="Pare-feu",
-        status="Pare-feu activé",
-    )
-
-
-def page_fail2ban() -> list[dict]:
-    service = card(
-        "Service Fail2Ban",
-        title="Service Fail2Ban",
-        children=[
-            row(
-                [
-                    T("fail2ban", 16, 600),
-                    badge("Actif", fill="status/successSoft", color="status/success"),
-                ],
-                gap=10,
-                main="min",
-            ),
-            row(
-                [button("Arrêter", primary=False), button("Redémarrer", primary=False), button("Journal", primary=False)],
-                main="min",
-                gap=8,
-            ),
-        ],
-    )
-    jails = card(
-        "Prisons",
-        title="Prisons",
-        children=[
-            table(
-                ["Prison", "Bannies", "Échecs"],
-                [150, 70, 70],
-                [
-                    ["sshd", "3", "12"],
-                    ["dovecot", "1", "4"],
-                    ["apache-auth", "0", "7"],
-                ],
-            ),
-        ],
-    )
-    jail = card(
-        "Prison « sshd »",
-        title="Prison « sshd »",
-        children=[
-            kv("Échecs actuels", "2"),
-            kv("Total", "12"),
-            kv("maxretry", "5"),
-            kv("Surveille", "/var/log/auth.log"),
-            T("IP BANNIES", 11, 600, "text/secondary"),
-            row([T("203.0.113.7", 12, 400, "text/primary", family=MONO_FONT), button("Débannir", primary=False)], main="spaceBetween"),
-            row([T("198.51.100.23", 12, 400, "text/primary", family=MONO_FONT), button("Débannir", primary=False)], main="spaceBetween"),
-            row(
-                [field("Adresse IP à bannir", "203.0.113.0/24"), button("Bannir", primary=True)],
-                main="spaceBetween",
-                gap=8,
-            ),
-        ],
-    )
-    return screen(
-        "Fail2Ban",
-        "Service, prisons actives et adresses bannies, avec actions de bannissement.",
-        [service, jails, jail],
-        active="Fail2Ban",
-        status="Fail2Ban actif · 4 bannies",
-    )
-
-
-def page_antivirus() -> list[dict]:
-    def service_row(name: str) -> dict:
-        return F(
-            name,
-            [
-                row(
-                    [
-                        T(name, 13, 500, "text/primary", family=MONO_FONT, inline=True),
-                        badge("Actif", fill="status/successSoft", color="status/success"),
-                    ],
-                    gap=8,
-                    main="spaceBetween",
-                ),
-                row(
-                    [button("Arrêter", primary=False), button("Redémarrer", primary=False)],
-                    gap=6,
-                    main="min",
-                ),
-            ],
-            props={"layout": "vertical", "gap": 8, "sizingH": "fill", "sizingV": "hug"},
-        )
-
-    services = card(
-        "Services ClamAV",
-        [service_row("clamav-daemon"), service_row("clamav-freshclam")],
-        title="Services ClamAV",
-    )
-    databases = card(
-        "Bases de signatures",
-        title="Bases de signatures",
-        children=[
-            kv("Moteur", "ClamAV 1.4.2"),
-            kv("Signatures", "8 912 344"),
-            kv("Date des bases", "24 déc. 2026"),
-            button("Mettre à jour", full=True),
-        ],
-    )
-    scan = card(
-        "Analyse antivirus",
-        title="Analyse antivirus",
-        children=[
-            field("Chemin à analyser", "/home/utilisateur/Téléchargements"),
-            checkbox("Limiter l'analyse à 70 % du processeur"),
-            T(
-                "Scope systemd (CPUQuota=70 %) : l'analyse se fait alors en autonome, le démon "
-                "analysant dans son propre service.",
-                11,
-                400,
-                "text/secondary",
-            ),
-            button("Analyser", full=True),
-            F(
-                "Progression",
-                [
-                    R(10, 6, fill=col("border/default"), radius=3, name="Piste", sizingH="fill"),
-                    R(10, 6, fill=col("accent/primary"), radius=3, name="Rempli", sizingH="fill"),
-                ],
-                props={"layout": "horizontal", "gap": 0, "sizingH": "fill", "sizingV": "fixed", "height": 6},
-            ),
-            T("Fichier en cours : /home/utilisateur/Téléchargements/archive.zip", 11, 400, "text/secondary"),
-            T("1 204 fichiers analysés · 70 % du processeur", 11, 600, "text/primary"),
-        ],
-    )
-    return screen(
-        "Antivirus",
-        "Gestion ClamAV : services, bases de signatures, analyses à la demande.",
-        [services, databases, scan],
-        active="Antivirus",
-        status="ClamAV actif · bases à jour",
-    )
-
-
-def page_maintenance() -> list[dict]:
-    diagnostic = card(
-        "Diagnostic",
-        title="Diagnostic",
-        children=[
-            kv("Cache APT", "128 Mo"),
-            kv("Journaux", "42 Mo"),
-            kv("Temporaires", "18 Mo"),
-            kv("Disque", "31 % utilisé"),
-            kv("Noyaux", "2 installés"),
-        ],
-    )
-    routines = card(
-        "Routines",
-        title="Routines",
-        children=[
-            checkbox("Nettoyer le cache APT"),
-            checkbox("Purger les journaux de plus de 14 jours"),
-            checkbox("Vider les fichiers temporaires"),
-            checkbox("Nettoyer la corbeille"),
-            checkbox("Supprimer les anciens noyaux"),
-            checkbox("Vérifier les paquets orphelins"),
-            checkbox("Nettoyer Snap"),
-            checkbox("Nettoyer Flatpak"),
-        ],
-    )
-    retention = card(
-        "Rétention des journaux",
-        title="Rétention des journaux",
-        children=[
-            field("Conserver les journaux pendant", "14"),
-            T("jours (journaux système et applications).", 12, 400, "text/secondary"),
-        ],
-    )
-    run = card(
-        "Exécution",
-        title="Exécution",
-        children=[
-            button("Lancer l'entretien", full=True),
-            T("Les routines cochées s'exécutent dans l'ordre, une par une, avec un rapport final.", 12, 400, "text/secondary"),
-        ],
-    )
-    return screen(
-        "Entretien",
-        "Diagnostic, routines cochables, rétention et rapport.",
-        [diagnostic, routines, retention, run],
-        active="Entretien",
-        status="Prêt",
-    )
-
-
-def page_journal() -> list[dict]:
-    entries = [
-        ("13:51:20", "ufw status verbose", "OK · code 0", "status/success"),
-        ("13:51:20", "fail2ban-client status sshd", "OK · code 0", "status/success"),
-        ("13:51:19", "systemctl is-active clamav-daemon", "OK · code 0", "status/success"),
-        ("13:51:18", "apt-get -s autoremove", "ERR · code 100", "status/danger"),
-        ("13:51:18", "journalctl -p err -n 20 --no-pager", "OK · code 0", "status/success"),
-    ]
+def journal_table(card_inner):
+    detail = card_inner >= 660
+    status_w = 28  # la colonne icône doit laisser passer l'en-tête « État »
+    if detail:
+        detail_w = min(280.0, max(150.0, card_inner * 0.24))
+        widths = [62, status_w, card_inner - detail_w - 152 - status_w, detail_w]
+        headers = ["Heure", "État", "Commande", "Détail"]
+    else:
+        widths = [62, status_w, card_inner - 134 - status_w]
+        headers = ["Heure", "État", "Commande"]
     rows = []
-    for time, command, result, color in entries:
-        rows.append(
-            F(
-                f"Entrée {command}",
-                [
-                    T(command, 11, 400, "text/primary", family=MONO_FONT, maxLines=1, textAutoResize="truncate"),
-                    row(
-                        [
-                            T(time, 10, 400, "text/secondary", family=MONO_FONT, inline=True),
-                            T(result, 10, 600, color, inline=True),
-                        ],
-                        gap=8,
-                        main="spaceBetween",
-                    ),
-                ],
-                props={"layout": "vertical", "gap": 2, "sizingH": "fill", "sizingV": "hug"},
-            )
-        )
-    log = card(
-        "Journal",
-        title="Journal",
-        children=[
-            row(
-                [
-                    badge("Tout", fill="accent/soft", color="accent/primary"),
-                    badge("Erreurs", fill="surface/field", color="text/secondary"),
-                    badge("Pare-feu", fill="surface/field", color="text/secondary"),
-                    badge("Fail2Ban", fill="surface/field", color="text/secondary"),
-                ],
-                main="min",
-                gap=6,
-            ),
-            *rows,
-            row(
-                [
-                    T("5 entrées (plafonné à 200)", 11, 400, "text/secondary"),
-                    row([button("Copier", primary=False), button("Tout effacer", primary=False)], main="max", gap=6),
-                ],
-                main="spaceBetween",
-            ),
-        ],
-    )
-    return screen(
-        "Journal",
-        "Chaque commande passée au système, avec son résultat. Rien ne s'exécute en silence.",
-        [log],
-        active="Journal",
-        status="Session locale · 5 entrées",
-    )
+    for time, ok, command, detail_text in JOURNAL_ROWS:
+        values = [cell(time, widths[0], MONO_SIZE, "mono", "text/secondary"),
+                  icon("CHECK_CIRCLE" if ok else "ERROR", 15,
+                       "status/success" if ok else "status/danger")]
+        values.append(cell(command, widths[2], MONO_SIZE, "mono", "text/primary"))
+        if detail:
+            values.append(cell(detail_text, widths[3], MICRO, "mono",
+                               "text/secondary" if ok else "status/danger"))
+        rows.append(values)
+    return table(headers, widths, rows, gap=10, row_h=28, right_width=24,
+                 right_icon="COPY", name="Tableau du journal")
 
 
-def page_settings() -> list[dict]:
-    appearance = card(
-        "Apparence",
-        title="Apparence",
-        children=[
-            kv("Langue", "Français"),
-            kv("Thème", "Système"),
-            kv("Taille du texte", "100 %"),
-            checkbox("Notifications de succès (4 s)"),
-        ],
-    )
-    refresh = card(
-        "Actualisation automatique",
-        title="Actualisation automatique",
-        children=[
-            checkbox("Actualiser l'état périodiquement"),
-            kv("Intervalle", "5 s"),
-            T("Une actualisation silencieuse n'interrompt jamais la saisie.", 12, 400, "text/secondary"),
-        ],
-    )
-    files = card(
-        "Fichiers",
-        title="Fichiers",
-        children=[
-            T("Profils SSH, thème, empreintes connues — aucun mot de passe.", 12, 400, "text/secondary"),
-            button("Ouvrir le dossier", primary=False),
-        ],
-    )
-    about = card(
-        "À propos",
-        title="À propos",
-        children=[
-            T("Bastion v0.4.2", 14, 600),
-            T(
-                "Interface de gestion UFW, Fail2Ban et ClamAV (local et SSH).",
-                12,
-                400,
-                "text/secondary",
-            ),
-            T(
-                "En local, un assistant root minimal est démarré via polkit une fois par session : "
-                "liste blanche stricte, socket UNIX réservée à votre utilisateur, arrêt automatique "
-                "après inactivité.",
-                11,
-                400,
-                "text/secondary",
-            ),
-        ],
-    )
-    return screen(
-        "Paramètres",
-        "Apparence, actualisation automatique et emplacement des fichiers.",
-        [appearance, refresh, files, about],
-        active="Paramètres",
-        status="Prêt",
-    )
+def page_journal(compact, avail):
+    inner = avail - 32
+    chips = [chip("Tout  10", True), chip("Erreurs  2"), chip("Pare-feu  4"),
+             chip("Fail2Ban  3")]
+    if inner >= 620:
+        filters = row(chips + [hspace(),
+                               button("Copier la vue", "ghost", icon_name="COPY"),
+                               icon_button("DELETE")],
+                      gap=8, main="min", cross="center")
+    else:
+        filters = F("Filtres et actions", [
+            row(chips[:3], gap=6, main="min", sizingH="hug"),
+            vspace(S),
+            row([chips[3]], gap=6, main="min", sizingH="hug"),
+            vspace(S),
+            row([button("Copier la vue", "ghost", icon_name="COPY"),
+                 button("Tout effacer", "quiet", icon_name="DELETE"), hspace(),
+                 T("10 entrées (plafonné à 500)", SMALL, "regular",
+                   "text/secondary", inline=True)],
+                gap=8, main="min", cross="center"),
+        ], layout="vertical", gap=0, sizingH="fill", sizingV="hug")
+    return [card("Carte Journal", [filters, vspace(M), journal_table(inner)])]
 
 
-PAGES = [
-    ("Design system", page_design_system),
+# ── Paramètres ───────────────────────────────────────────────────────────────
+def appearance_card(inner) -> dict:
+    return card("Carte Apparence", [
+        labeled_control("Langue", combobox("Français", 240), inner),
+        vspace(M),
+        labeled_control("Thème", segmented(["Système", "Clair", "Sombre"], 1), inner),
+        vspace(M),
+        labeled_control("Taille du texte", segmented(["A−", "A", "A+"], 1), inner),
+        vspace(M), hline(), vspace(M),
+        switch_row("Notifications de succès (4 s)", True),
+    ], title="Apparence")
+
+
+def refresh_card(inner) -> dict:
+    interval = labeled_control(
+        "Intervalle",
+        row([slider(), value_box("5.0 s")], gap=8, main="min", cross="center"),
+        inner, threshold=320)
+    return card("Carte Actualisation automatique", [
+        switch_row("Actualiser l'état périodiquement", False,
+                   "Une actualisation silencieuse n'interrompt jamais la saisie."),
+        vspace(M),
+        interval,
+        vspace(M), hline(), vspace(M),
+        section_label("Raccourcis clavier"),
+        vspace(6),
+        T("Ctrl+1…7 : écrans · Ctrl+R : actualiser · Ctrl+N : règle",
+          SMALL, "regular", "text/secondary"),
+    ], title="Actualisation automatique")
+
+
+def files_card(inner) -> dict:
+    return card("Carte Données et sécurité", [
+        T("Fichiers", SMALL, "regular", "text/secondary", inline=True),
+        vspace(6),
+        field("", value="/home/benjamin/.config/bastion", mono=True),
+        vspace(M),
+        row([button("Ouvrir le dossier", "soft", icon_name="FOLDER_OPEN"),
+             button("Oublier les clés de serveur", "quiet", icon_name="DELETE")],
+            gap=8, main="min", sizingH="hug"),
+        vspace(M),
+        T("2 empreinte(s) mémorisée(s)", MICRO, "regular", "text/secondary", inline=True),
+        vspace(XS),
+        T("Profils SSH, thème, empreintes connues — aucun mot de passe.",
+          SMALL, "regular", "text/secondary"),
+    ], title="Données et sécurité")
+
+
+def about_card() -> dict:
+    return card("Carte À propos", [
+        row([logo_tile(36),
+             F("Nom", [T("Bastion", 15, "semibold", "text/primary", inline=True), vspace(2),
+                        T(f"v{VERSION}", MICRO, "regular", "text/secondary", inline=True)],
+               layout="vertical", gap=0, sizingH="hug", sizingV="hug"),
+             hspace(), badge("Licence GPL-3.0", "neutral")],
+            gap=10, main="min", cross="center"),
+        vspace(M),
+        T(f"Bastion v{VERSION} / interface de gestion UFW, Fail2Ban et ClamAV (local et SSH).",
+          SMALL, "regular", "text/primary"),
+        vspace(S),
+        T("En local, un assistant root minimal est démarré via polkit une fois par session : "
+          "liste blanche stricte (ufw, fail2ban-client, systemctl, journalctl — unités "
+          "fail2ban/ufw uniquement), socket UNIX réservée à votre utilisateur, arrêt "
+          "automatique après inactivité.", SMALL, "regular", "text/secondary"),
+    ], title="À propos")
+
+
+def page_settings(compact, avail):
+    card_w = (avail - 8) / 2
+    inner = card_w - 32 if card_w < avail else avail - 32
+    # Dans une grille à deux colonnes, chaque carte a sa propre largeur disponible.
+    if int((avail + 8) // 348) >= 2:
+        inner = card_w - 32
+    else:
+        inner = avail - 32
+    return [tile_grid([appearance_card(inner), refresh_card(inner),
+                       files_card(inner), about_card()], avail, 340)]
+
+
+# ── Design system ────────────────────────────────────────────────────────────
+def page_design_system(compact, avail):
+    type_rows = [
+        ("DISPLAY 21 / 19", T("Pare-feu", DISPLAY_WIDE, "semibold", inline=True)),
+        ("TITLE 14,5", T("Service Fail2Ban", TITLE, "semibold", inline=True)),
+        ("BODY 14", T("Texte courant de l'interface", BODY, inline=True)),
+        ("LABEL 13 Medium", T("Bouton standard", LABEL, "medium", inline=True)),
+        ("SMALL 12", T("Note secondaire", SMALL, "regular", "text/secondary", inline=True)),
+        ("MICRO 11", T("LIBELLÉ DE TABLEAU", MICRO, "medium", "text/secondary", inline=True)),
+        ("MONO 12,5", T("ufw allow 443/tcp", MONO_SIZE, "mono", inline=True)),
+    ]
+    typo = card("Typographie", [
+        F("Échelle", stack([
+            row([cell(name, 140, MICRO, "medium", "text/secondary"), sample],
+                gap=12, main="min", cross="center", sizingH="fill")
+            for name, sample in type_rows
+        ], gap=10), layout="vertical", gap=0, sizingH="fill", sizingV="hug"),
+        vspace(M),
+        T("IBM Plex Sans (Regular, Medium, SemiBold, Bold) · IBM Plex Mono "
+          "(Regular, Medium) · Material Icons — polices embarquées par l'application.",
+          SMALL, "regular", "text/secondary"),
+    ], title="Typographie")
+
+    swatches = []
+    for name, key in [("Fond", "bg"), ("Chrome", "chrome"), ("Carte", "card"),
+                      ("Champ", "field"), ("Bordure", "border"), ("Texte", "text"),
+                      ("Secondaire", "textSecondary"), ("Accent", "accent"),
+                      ("Succès", "success"), ("Avertissement", "warning"),
+                      ("Danger", "danger"), ("Ligne alternate", "rowAlt")]:
+        swatches.append(F(f"Nuance {name}", [
+            R(40, 40, fill=col(f"surface/{key}") if key in
+              ("bg", "chrome", "card", "field", "rowAlt") else col(
+                  {"border": "border/default", "text": "text/primary",
+                   "textSecondary": "text/secondary", "accent": "accent/primary",
+                   "success": "status/success", "warning": "status/warning",
+                   "danger": "status/danger"}[key]),
+              radius=8, stroke="border/default"),
+            T(name, MICRO, "medium", "text/primary", inline=True),
+            T(LIGHT[key], MICRO, "mono", "text/secondary", inline=True),
+        ], layout="vertical", gap=4, sizingH="hug", sizingV="hug"))
+    palette = card("Palette (mode Light)", [
+        F("Nuancier", swatches, layout="grid", gridColumns=6,
+          columnTracks=["1fr"] * 6, columnGap=12, rowGap=12,
+          sizingH="fill", sizingV="hug"),
+        vspace(M),
+        T("Les variables de la collection « Bastion » existent aussi en mode Dark ; "
+          "les variantes *Soft sont des fondus à 12 % (clair) et 20 % (sombre).",
+          SMALL, "regular", "text/secondary"),
+    ], title="Palette")
+
+    components = card("Composants", [
+        row([button("Principal", "primary", icon_name="CHECK"),
+             button("Ghost", "ghost", icon_name="RESTART"),
+             button("Soft", "soft"), button("Quiet", "quiet"),
+             button("Désactivé", "primary", disabled=True)],
+            gap=8, main="min", sizingH="hug"),
+        vspace(M),
+        row([badge("active", "success"), badge("warning", "warning"),
+             badge("LOCAL", "neutral"), chip("Tout  10", True), chip("Erreurs  2")],
+            gap=8, main="min", sizingH="hug"),
+        vspace(M),
+        segmented(["Mot de passe", "Clé privée"], 0),
+        vspace(M),
+        row([switch(True), T("Interrupteur", SMALL, "regular", "text/secondary", inline=True)],
+            gap=8, main="min", cross="center", sizingH="hug"),
+        vspace(M),
+        checkbox_row("Limiter l'analyse à 70 % du processeur", checked=True),
+        vspace(M),
+        field("Hôte", placeholder="Adresse IP ou nom DNS", width=320),
+    ], title="Composants")
+
+    windows = card("Fenêtres et points de rupture", [
+        T("Fenêtre par défaut : 1040 × 820 · minimum : 360 × 480 · largeur maximale : 1400 px. "
+          "Les pages d'écrans larges utilisent 1040 × 820, les pages compactes 620 × 900 ; "
+          "cette page de référence utilise 1040 × 1400 pour tout montrer.",
+          SMALL, "regular", "text/primary"),
+        vspace(S),
+        T("Compact (< 720 px) : navigation basse 62 px + barre d'état 26 px, marges 14/12 px, "
+          "titre 19 px, pas de sous-titre.", SMALL, "regular", "text/secondary"),
+        vspace(XS),
+        T("Large (≥ 720 px) : barre latérale 224 px + barre d'état 26 px, marges 24/18 px, "
+          "titre 21 px + sous-titre 12 px.", SMALL, "regular", "text/secondary"),
+        vspace(M),
+        section_label("Grilles responsive"),
+        vspace(6),
+        T("Connexion : 2 tuiles min 340 px · Paramètres : 4 tuiles min 340 px · chiffres clés : "
+          "3 tuiles min 150 px · Antivirus : 2 cartes min 360 px · gouttières 8 px / 12 px.",
+          SMALL, "regular", "text/secondary"),
+        vspace(XS),
+        T("Seuils : prisons/détail 760 px · politiques 760 px · filtres du journal 620 px · "
+          "colonne Détail 660 px · tableau des règles étroit 640 px · familles Entretien 820 px.",
+          SMALL, "regular", "text/secondary"),
+    ], title="Fenêtres")
+    return [typo, palette, components, windows]
+
+
+# ── Assemblage du document ───────────────────────────────────────────────────
+SCREENS = [
     ("Connexion", page_connect),
     ("Pare-feu", page_firewall),
     ("Fail2Ban", page_fail2ban),
@@ -1176,17 +803,148 @@ PAGES = [
 ]
 
 
-def build_script() -> list[dict]:
-    script: list[dict] = [
-        {"command": "page.rename", "params": {"name": "Design system"}},
-    ]
+ACCENTS = {"é": "e", "è": "e", "ê": "e", "л": "a", "à": "a", "â": "a", "ä": "a",
+           "ù": "u", "û": "u", "ü": "u", "ç": "c", "ô": "o", "ö": "o",
+           "î": "i", "ï": "i"}
+
+
+def slug(name: str) -> str:
+    out = "".join(ACCENTS.get(c, c) for c in name.lower())
+    return "".join(c if c.isalnum() else "-" for c in out).strip("-")
+
+
+def build_script(wide, compact) -> list[dict]:
+    wide_w, wide_h = wide
+    compact_w, compact_h = compact
+    script: list[dict] = [{"command": "page.rename", "params": {"name": "Design system"}}]
     script.extend(variable_commands())
-    for name, builder in PAGES:
-        if name == "Design system":
-            script.extend(builder())
-        else:
-            script.extend(builder())
+
+    def add_page(page_name, frame):
+        script.append({"command": "page.add", "params": {"name": page_name}})
+        script.append(cmd_node(frame))
+
+    # La première page porte déjà le nom « Design system ».
+    ui.CURRENT_PAGE = "Design system"
+    frame = screen("Design system", "Typographie, palette, composants et points de rupture.",
+                   page_design_system(False, wide_w - SIDEBAR_W - 48), "Paramètres",
+                   False, wide_w, 1400, frame_name="Design system")
+    script.append(cmd_node(frame))
+    for name, builder in SCREENS:
+        for variant, (w, h), is_compact in (("large", wide, False),
+                                            ("compact", compact, True)):
+            page_name = f"{name} {variant}"
+            ui.CURRENT_PAGE = page_name
+            avail = (w - SIDEBAR_W - 48) if not is_compact else (w - 28)
+            blocks = builder(is_compact, avail)
+            frame = screen(name, SUBTITLES[name], blocks, name, is_compact, w, h,
+                           frame_name=page_name)
+            add_page(page_name, frame)
     return script
+
+
+def run_steps(cli, steps, in_file, out_file=None, in_place=False):
+    """Exécute des commandes de lecture/écriture sur le document et retourne les résultats."""
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as handle:
+        json.dump(steps, handle, ensure_ascii=False)
+        script_path = handle.name
+    cmd = [str(cli), "run", script_path, "--in", str(in_file)]
+    if out_file:
+        cmd += ["--out", str(out_file)]
+    if in_place:
+        cmd += ["--in-place"]
+    run = subprocess.run(cmd, capture_output=True, text=True)
+    os.unlink(script_path)
+    if run.returncode != 0:
+        print(run.stdout[-2000:])
+        print(run.stderr[-2000:], file=sys.stderr)
+        return None
+    results = []
+    for line in run.stdout.splitlines():
+        line = line.strip()
+        if line:
+            try:
+                results.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return results
+
+
+def align_grids(cli, pages):
+    """Égalise les hauteurs des cartes d'une même rangée de grille.
+
+    Les hauteurs sont celles calculées par FigCraft (sizingV hug) ; les cartes
+    plus courtes que la plus haute de leur rangée passent en hauteur fixe.
+    """
+    groups = [g for g in ui.GRID_REGISTRY
+              if g["page"] in pages and g["cols"] > 1 and len(g["names"]) > 1]
+    if not groups:
+        return
+
+    steps, refs = [], []
+    for gi, group in enumerate(groups):
+        steps.append({"command": "page.select",
+                      "params": {"index": pages.index(group["page"])}})
+        for ci, name in enumerate(group["names"]):
+            steps.append({"command": "node.find", "params": {"name": name}})
+            refs.append((gi, ci))
+    results = run_steps(cli, steps, OUT_FILE)
+    if results is None:
+        return
+    ids, iterator = {}, iter(refs)
+    for result in results:
+        payload = result.get("result") or {}
+        if "ids" in payload:
+            try:
+                gi, ci = next(iterator)
+            except StopIteration:
+                break
+            ids[(gi, ci)] = payload["ids"]
+
+    steps, get_refs = [], []
+    for (gi, ci), id_list in ids.items():
+        if len(id_list) != 1:
+            continue
+        steps.append({"command": "page.select",
+                      "params": {"index": pages.index(groups[gi]["page"])}})
+        steps.append({"command": "node.get",
+                      "params": {"id": id_list[0], "depth": 0, "fields": ["height"]}})
+        get_refs.append((gi, ci))
+    if not get_refs:
+        return
+    results = run_steps(cli, steps, OUT_FILE)
+    if results is None:
+        return
+    heights, iterator = {}, iter(get_refs)
+    for result in results:
+        payload = result.get("result") or {}
+        if "height" in payload:
+            try:
+                gi, ci = next(iterator)
+            except StopIteration:
+                break
+            heights[(gi, ci)] = float(payload["height"])
+
+    steps, changed = [], 0
+    for gi, group in enumerate(groups):
+        cols, names = group["cols"], group["names"]
+        steps.append({"command": "page.select",
+                      "params": {"index": pages.index(group["page"])}})
+        for start in range(0, len(names), cols):
+            row_refs = [(gi, ci) for ci in range(start, min(start + cols, len(names)))]
+            row_heights = [heights.get(ref) for ref in row_refs]
+            if any(h is None for h in row_heights):
+                continue
+            target = max(row_heights)
+            for ref, height in zip(row_refs, row_heights):
+                if height < target - 0.5 and len(ids.get(ref, [])) == 1:
+                    steps.append({"command": "node.set", "params": {
+                        "id": ids[ref][0], "height": target, "sizingV": "fixed"}})
+                    changed += 1
+    if not changed:
+        return
+    if run_steps(cli, steps, OUT_FILE, out_file=OUT_FILE, in_place=True) is not None:
+        print(f"  {changed} cartes alignées sur la plus haute de leur rangée")
 
 
 def find_cli() -> Path:
@@ -1199,15 +957,12 @@ def find_cli() -> Path:
     app = Path.home() / "Applications" / "FigCraft"
     if not app.exists():
         sys.exit("figcraft-cli introuvable : définissez FIGCRAFT_CLI ou installez FigCraft.")
-    # Extraction temporaire, supprimée dès que le chemin n'est plus nécessaire :
-    # le CLI est utilisé par les appels de `main()`, on le copie donc ailleurs.
     tmp = Path(tempfile.mkdtemp(prefix="figcraft-cli-"))
     subprocess.run([str(app), "--appimage-extract"], cwd=tmp, check=True, capture_output=True)
     cli = tmp / "squashfs-root" / "usr" / "bin" / "figcraft-cli"
     if not cli.exists():
         shutil.rmtree(tmp, ignore_errors=True)
         sys.exit(f"figcraft-cli absent de l'AppImage extraite : {tmp}")
-    # Le CLI copié vit dans le cache utilisateur (réutilisé aux launches suivants).
     cache_dir = Path.home() / ".cache" / "figcraft-cli"
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache = cache_dir / "figcraft-cli"
@@ -1216,57 +971,55 @@ def find_cli() -> Path:
     return cache
 
 
+def parse_size(text: str):
+    w, h = text.lower().split("x")
+    return int(w), int(h)
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wide", default="1040x820", help="taille de la variante large")
+    parser.add_argument("--compact", default="620x900", help="taille de la variante compacte")
+    args = parser.parse_args()
+    wide, compact = parse_size(args.wide), parse_size(args.compact)
+
     cli = find_cli()
-    script = build_script()
+    script = build_script(wide, compact)
     script_file = HERE / "build-script.json"
     script_file.write_text(json.dumps(script, ensure_ascii=False, indent=1))
 
-    print(f"── {len(script)} commandes → {OUT_FILE.name}")
-    run = subprocess.run(
-        [str(cli), "run", str(script_file), "--out", str(OUT_FILE)],
-        capture_output=True,
-        text=True,
-    )
+    pages = ["Design system"] + [f"{name} {variant}" for name, _ in SCREENS
+                                 for variant in ("large", "compact")]
+    print(f"── {len(script)} commandes, {len(pages)} pages → {OUT_FILE.name}")
+    run = subprocess.run([str(cli), "run", str(script_file), "--out", str(OUT_FILE)],
+                         capture_output=True, text=True)
     if run.returncode != 0:
-        print(run.stdout[-2000:])
-        print(run.stderr[-2000:], file=sys.stderr)
+        print(run.stdout[-3000:])
+        print(run.stderr[-3000:], file=sys.stderr)
         return run.returncode
+
+    align_grids(cli, pages)
 
     RENDERS.mkdir(exist_ok=True)
     SVG.mkdir(exist_ok=True)
-    for name, _ in PAGES:
-        slug = (
-            name.lower()
-            .replace(" ", "-")
-            .replace("é", "e")
-            .replace("è", "e")
-            .replace("ê", "e")
-            .replace("à", "a")
-        )
-        target = RENDERS / f"{slug}.png"
-        r = subprocess.run(
-            [str(cli), "render", str(OUT_FILE), "--page", name, "-o", str(target), "--scale", "2"],
-            capture_output=True,
-            text=True,
-        )
+    for page in pages:
+        target = RENDERS / f"{slug(page)}.png"
+        r = subprocess.run([str(cli), "render", str(OUT_FILE), "--page", page,
+                            "-o", str(target), "--scale", "2"],
+                           capture_output=True, text=True)
         if r.returncode != 0:
-            print(f"échec du rendu {name} : {r.stderr[-500:]}", file=sys.stderr)
+            print(f"échec du rendu {page} : {r.stderr[-500:]}", file=sys.stderr)
         else:
             print(f"  rendu {target.relative_to(REPO)}")
-        # Export vectoriel de la page (un SVG par écran, nommé d'après la frame).
-        r = subprocess.run(
-            [str(cli), "export", str(OUT_FILE), "-o", str(SVG), "--format", "svg", "--page", name],
-            capture_output=True,
-            text=True,
-        )
+        r = subprocess.run([str(cli), "export", str(OUT_FILE), "-o", str(SVG),
+                            "--format", "svg", "--page", page],
+                           capture_output=True, text=True)
         if r.returncode != 0:
-            print(f"échec de l'export SVG {name} : {r.stderr[-500:]}", file=sys.stderr)
+            print(f"échec de l'export SVG {page} : {r.stderr[-500:]}", file=sys.stderr)
         else:
-            # Le nom de fichier vient de la frame : on le normalise (ascii, minuscule).
-            produced = SVG / f"{name}.svg"
+            produced = SVG / f"{page}.svg"
             if produced.exists():
-                produced.rename(SVG / f"{slug}.svg")
+                produced.rename(SVG / f"{slug(page)}.svg")
     return 0
 
 
