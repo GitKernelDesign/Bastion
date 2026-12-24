@@ -10,6 +10,8 @@
 
 **Interface graphique simple, sobre et élégante pour gérer intégralement UFW, Fail2Ban et ClamAV — et pour entretenir un Linux Debian (cache APT, journaux, temporaires, corbeille, noyaux, Snap/Flatpak/Docker) — en local ou sur un ordinateur distant via SSH.**
 
+Maquette de l'interface pour la faire évoluer : **[UI/](UI/README.md)** (document FigCraft, aperçus et SVG).
+
 Écrite en Rust pur (interface [egui](https://github.com/emilk/egui), client SSH [russh](https://github.com/Eugeny/russh) embarqué), distribuée en **AppImage** autonome. Interface disponible en **huit langues : français, anglais, espagnol, allemand, portugais, italien, ukrainien et russe** (détection automatique, modifiable dans les réglages).
 
 ### Captures d'écran
@@ -236,6 +238,8 @@ GPL-3.0 — voir [LICENSE](LICENSE). Polices [IBM Plex](https://github.com/IBM/p
 ## English
 
 **A simple, sober and elegant graphical interface to fully manage UFW, Fail2Ban and ClamAV — and to maintain a Debian Linux box (APT cache, logs, temporary files, trash, kernels, Snap/Flatpak/Docker) — locally or on a remote machine over SSH.**
+
+Interface mockup to evolve it: **[UI/](UI/README.md)** (FigCraft document, previews and SVG).
 
 Written in pure Rust (interface [egui](https://github.com/emilk/egui), embedded [russh](https://github.com/Eugeny/russh) SSH client), shipped as a self-contained **AppImage**. The interface speaks **eight languages: French, English, Spanish, German, Portuguese, Italian, Ukrainian and Russian** (automatic detection, changeable in the settings).
 
