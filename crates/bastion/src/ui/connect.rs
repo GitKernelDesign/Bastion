@@ -84,7 +84,7 @@ fn session_summary(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
             {
                 app.screen = crate::app::Screen::Firewall;
             }
-            if components::ghost_button(ui, p, &format!("{}  {}", crate::icons::BAN, t.nav_fail2ban))
+            if components::ghost_button(ui, p, &format!("{}  {}", crate::icons::RULE, t.nav_fail2ban))
                 .clicked()
             {
                 app.screen = crate::app::Screen::Fail2Ban;

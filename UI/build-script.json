@@ -688,8 +688,8 @@
         },
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -4392,8 +4392,8 @@
         },
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -8033,8 +8033,8 @@
        "children": [
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -8729,8 +8729,8 @@
         },
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -17271,8 +17271,8 @@
        "children": [
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -17967,8 +17967,8 @@
         },
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -24487,8 +24487,8 @@
        "children": [
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -25179,8 +25179,8 @@
         },
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -29618,8 +29618,8 @@
        "children": [
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -30312,8 +30312,8 @@
         },
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -37860,8 +37860,8 @@
        "children": [
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -38554,8 +38554,8 @@
         },
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -44492,8 +44492,8 @@
        "children": [
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -45186,8 +45186,8 @@
         },
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,
@@ -49681,8 +49681,8 @@
        "children": [
         {
          "type": "text",
-         "name": "Icône BAN",
-         "text": "",
+         "name": "Icône RULE",
+         "text": "",
          "props": {
           "fontFamily": "Material Icons",
           "fontWeight": 400,

@@ -69,7 +69,7 @@ ICONS = {
 NAV = [
     ("Connexion", "LOGIN"),
     ("Pare-feu", "SECURITY"),
-    ("Fail2Ban", "BAN"),
+    ("Fail2Ban", "RULE"),
     ("Antivirus", "GPP_GOOD"),
     ("Entretien", "CLEANING"),
     ("Journal", "HISTORY"),

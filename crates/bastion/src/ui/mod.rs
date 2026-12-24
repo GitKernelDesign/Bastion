@@ -183,7 +183,7 @@ pub fn nav_entries(app: &GuiApp) -> [(Screen, &'static str, &'static str); 7] {
     [
         (Screen::Connect, icons::LOGIN, t.nav_connect),
         (Screen::Firewall, icons::SECURITY, t.nav_firewall),
-        (Screen::Fail2Ban, icons::BAN, t.nav_fail2ban),
+        (Screen::Fail2Ban, icons::RULE, t.nav_fail2ban),
         (Screen::Antivirus, icons::GPP_GOOD, t.nav_clamav),
         (Screen::Maintenance, icons::CLEANING, app.maint_tr.nav_maint),
         (Screen::Journal, icons::HISTORY, t.nav_journal),
@@ -603,7 +603,7 @@ pub(crate) mod tests {
         let entries = [
             (Screen::Connect, icons::LOGIN, "Connexion"),
             (Screen::Firewall, icons::SECURITY, "Pare-feu"),
-            (Screen::Fail2Ban, icons::BAN, "Fail2Ban"),
+            (Screen::Fail2Ban, icons::RULE, "Fail2Ban"),
             (Screen::Journal, icons::HISTORY, "Journal"),
             (Screen::Settings, icons::SETTINGS, "Réglages"),
         ];
