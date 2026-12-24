@@ -1,6 +1,6 @@
-# UI — maquette FigCraft de Bastion 0.4.2
+# UI — maquette FigCraft de Bastion 0.4.3
 
-Reconstruction fidèle de l'interface graphique de **Bastion 0.4.2** dans **FigCraft 0.21**
+Reconstruction fidèle de l'interface graphique de **Bastion 0.4.3** dans **FigCraft 0.21**
 (un outil de design vectoriel en Rust, local). Le dossier contient le document source
 modifiable et ses exports, pour faire évoluer l'interface sans toucher au code Rust.
 
@@ -51,7 +51,7 @@ responsive** de l'application, aux tailles de fenêtre de référence.
   Détail 660 px, tableau des règles étroit 640 px, familles Entretien 820 px, etc.).
 - **Cartes alignées** : après la construction, le générateur lit les hauteurs
   calculées par FigCraft (`node.get`) et passe en hauteur fixe les cartes plus
-  courtes que la plus haute de leur rangée de grille, comme dans l'application 0.4.2.
+  courtes que la plus haute de leur rangée de grille, comme dans l'application 0.4.3.
 
 ## Ouvrir
 

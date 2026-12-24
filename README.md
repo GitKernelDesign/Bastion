@@ -159,8 +159,8 @@ L'ergonomie complète (personas, parcours, système de design, décisions refus�
 
 ```bash
 # Rendre exécutable puis lancer :
-chmod +x Bastion-0.4.2-x86_64.AppImage
-./Bastion-0.4.2-x86_64.AppImage
+chmod +x Bastion-0.4.3-x86_64.AppImage
+./Bastion-0.4.3-x86_64.AppImage
 ```
 
 - **Cet ordinateur** → *Se connecter* → saisissez votre mot de passe une fois (agent polkit de votre bureau) ;
@@ -388,8 +388,8 @@ The complete ergonomics study (personas, journeys, design system, rejected optio
 
 ```bash
 # Make executable, then run:
-chmod +x Bastion-0.4.2-x86_64.AppImage
-./Bastion-0.4.2-x86_64.AppImage
+chmod +x Bastion-0.4.3-x86_64.AppImage
+./Bastion-0.4.3-x86_64.AppImage
 ```
 
 - **This computer** → *Connect* → enter your password once (your desktop's polkit agent);

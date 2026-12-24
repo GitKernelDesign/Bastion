@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bibliothèque de maquette FigCraft pour Bastion 0.4.2.
+"""Bibliothèque de maquette FigCraft pour Bastion 0.4.3.
 
 Chaque constante reprend `crates/bastion/src/theme.rs`, `components.rs`,
 `ui/mod.rs` et `icons.rs` : tailles de texte, espacements, rayons, palette et
@@ -44,7 +44,7 @@ STATUS_H = 26.0
 BOTTOM_NAV_H = 62.0
 COMPACT_MAX_WIDTH = 720.0
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 
 # ── Icônes (icons.rs) ────────────────────────────────────────────────────────
 ICONS = {
@@ -614,7 +614,7 @@ def table(headers, widths, rows, gap=10, row_h=38, right_width=30, right_icon="C
 
 # ── Coquille de l'application (ui/mod.rs) ────────────────────────────────────
 def logo_tile(size=32) -> dict:
-    return F("Logo", [icon("SHIELD", size * 0.55, "accent/primary")],
+    return F("Logo", [icon("RULE", size * 0.55, "accent/primary")],
              w=size, h=size, layout="horizontal", main="center", cross="center",
              fill="accent/soft", radius=9, sizingH="fixed", sizingV="fixed")
 

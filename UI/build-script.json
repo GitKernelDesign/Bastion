@@ -339,8 +339,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône SHIELD",
-           "text": "",
+           "name": "Icône RULE",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -1165,8 +1165,8 @@
       },
       {
        "type": "text",
-       "name": "Texte Bastion v0.4.2",
-       "text": "Bastion v0.4.2",
+       "name": "Texte Bastion v0.4.3",
+       "text": "Bastion v0.4.3",
        "props": {
         "fontFamily": "IBM Plex Sans",
         "fontWeight": 400,
@@ -4039,8 +4039,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône SHIELD",
-           "text": "",
+           "name": "Icône RULE",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -4865,8 +4865,8 @@
       },
       {
        "type": "text",
-       "name": "Texte Bastion v0.4.2",
-       "text": "Bastion v0.4.2",
+       "name": "Texte Bastion v0.4.3",
+       "text": "Bastion v0.4.3",
        "props": {
         "fontFamily": "IBM Plex Sans",
         "fontWeight": 400,
@@ -8376,8 +8376,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône SHIELD",
-           "text": "",
+           "name": "Icône RULE",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -9202,8 +9202,8 @@
       },
       {
        "type": "text",
-       "name": "Texte Bastion v0.4.2",
-       "text": "Bastion v0.4.2",
+       "name": "Texte Bastion v0.4.3",
+       "text": "Bastion v0.4.3",
        "props": {
         "fontFamily": "IBM Plex Sans",
         "fontWeight": 400,
@@ -17614,8 +17614,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône SHIELD",
-           "text": "",
+           "name": "Icône RULE",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -18440,8 +18440,8 @@
       },
       {
        "type": "text",
-       "name": "Texte Bastion v0.4.2",
-       "text": "Bastion v0.4.2",
+       "name": "Texte Bastion v0.4.3",
+       "text": "Bastion v0.4.3",
        "props": {
         "fontFamily": "IBM Plex Sans",
         "fontWeight": 400,
@@ -24830,8 +24830,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône SHIELD",
-           "text": "",
+           "name": "Icône RULE",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -25656,8 +25656,8 @@
       },
       {
        "type": "text",
-       "name": "Texte Bastion v0.4.2",
-       "text": "Bastion v0.4.2",
+       "name": "Texte Bastion v0.4.3",
+       "text": "Bastion v0.4.3",
        "props": {
         "fontFamily": "IBM Plex Sans",
         "fontWeight": 400,
@@ -29963,8 +29963,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône SHIELD",
-           "text": "",
+           "name": "Icône RULE",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -30789,8 +30789,8 @@
       },
       {
        "type": "text",
-       "name": "Texte Bastion v0.4.2",
-       "text": "Bastion v0.4.2",
+       "name": "Texte Bastion v0.4.3",
+       "text": "Bastion v0.4.3",
        "props": {
         "fontFamily": "IBM Plex Sans",
         "fontWeight": 400,
@@ -38205,8 +38205,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône SHIELD",
-           "text": "",
+           "name": "Icône RULE",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -39031,8 +39031,8 @@
       },
       {
        "type": "text",
-       "name": "Texte Bastion v0.4.2",
-       "text": "Bastion v0.4.2",
+       "name": "Texte Bastion v0.4.3",
+       "text": "Bastion v0.4.3",
        "props": {
         "fontFamily": "IBM Plex Sans",
         "fontWeight": 400,
@@ -44837,8 +44837,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône SHIELD",
-           "text": "",
+           "name": "Icône RULE",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -45663,8 +45663,8 @@
       },
       {
        "type": "text",
-       "name": "Texte Bastion v0.4.2",
-       "text": "Bastion v0.4.2",
+       "name": "Texte Bastion v0.4.3",
+       "text": "Bastion v0.4.3",
        "props": {
         "fontFamily": "IBM Plex Sans",
         "fontWeight": 400,
@@ -47382,8 +47382,8 @@
              "children": [
               {
                "type": "text",
-               "name": "Icône SHIELD",
-               "text": "",
+               "name": "Icône RULE",
+               "text": "",
                "props": {
                 "fontFamily": "Material Icons",
                 "fontWeight": 400,
@@ -47438,8 +47438,8 @@
               },
               {
                "type": "text",
-               "name": "Texte v0.4.2",
-               "text": "v0.4.2",
+               "name": "Texte v0.4.3",
+               "text": "v0.4.3",
                "props": {
                 "fontFamily": "IBM Plex Sans",
                 "fontWeight": 400,
@@ -47516,8 +47516,8 @@
           },
           {
            "type": "text",
-           "name": "Texte Bastion v0.4.2 / interface d",
-           "text": "Bastion v0.4.2 / interface de gestion UFW, Fail2Ban et ClamAV (local et SSH).",
+           "name": "Texte Bastion v0.4.3 / interface d",
+           "text": "Bastion v0.4.3 / interface de gestion UFW, Fail2Ban et ClamAV (local et SSH).",
            "props": {
             "fontFamily": "IBM Plex Sans",
             "fontWeight": 400,
@@ -49269,8 +49269,8 @@
              "children": [
               {
                "type": "text",
-               "name": "Icône SHIELD",
-               "text": "",
+               "name": "Icône RULE",
+               "text": "",
                "props": {
                 "fontFamily": "Material Icons",
                 "fontWeight": 400,
@@ -49325,8 +49325,8 @@
               },
               {
                "type": "text",
-               "name": "Texte v0.4.2",
-               "text": "v0.4.2",
+               "name": "Texte v0.4.3",
+               "text": "v0.4.3",
                "props": {
                 "fontFamily": "IBM Plex Sans",
                 "fontWeight": 400,
@@ -49403,8 +49403,8 @@
           },
           {
            "type": "text",
-           "name": "Texte Bastion v0.4.2 / interface d",
-           "text": "Bastion v0.4.2 / interface de gestion UFW, Fail2Ban et ClamAV (local et SSH).",
+           "name": "Texte Bastion v0.4.3 / interface d",
+           "text": "Bastion v0.4.3 / interface de gestion UFW, Fail2Ban et ClamAV (local et SSH).",
            "props": {
             "fontFamily": "IBM Plex Sans",
             "fontWeight": 400,

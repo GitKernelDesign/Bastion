@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Génère UI/bastion-ui.figcraft : la maquette FigCraft de toute l'interface Bastion 0.4.2.
+"""Génère UI/bastion-ui.figcraft : la maquette FigCraft de toute l'interface Bastion 0.4.3.
 
 Chaque écran est dessiné **deux fois**, aux tailles de fenêtre de référence de
 l'application :
