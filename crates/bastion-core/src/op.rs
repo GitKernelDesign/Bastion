@@ -107,6 +107,9 @@ pub enum Op {
     ClamScan {
         path: String,
         use_daemon: bool,
+        /// Plafond de processeur en pour cent (voir
+        /// [`clamav::ScanOptions::cpu_cap`]).
+        cpu_cap: Option<u8>,
     },
     /// Journaux d'une unité ClamAV.
     ClamLogs {
@@ -209,6 +212,16 @@ impl Op {
 
 /// Exécute une opération sur un transport.
 pub async fn run_op(t: &dyn Transport, op: &Op) -> Result<OpResult, CoreError> {
+    run_op_with(t, op, None).await
+}
+
+/// Comme [`run_op`], en suivant en direct la sortie des analyses ClamAV :
+/// chaque ligne de l'outil (fichier annoncé, verdict) est passée à `sink`.
+pub async fn run_op_with(
+    t: &dyn Transport,
+    op: &Op,
+    sweep: Option<crate::transport::LineSink<'_>>,
+) -> Result<OpResult, CoreError> {
     match op {
         Op::Ping => {
             let out = crate::transport::exec_lax(t, &CommandSpec::new(crate::exec::Program::Fail2banClient, &["ping"])).await?;
@@ -266,9 +279,19 @@ pub async fn run_op(t: &dyn Transport, op: &Op) -> Result<OpResult, CoreError> {
                 .await
                 .map(|_| OpResult::Ack)
         }
-        Op::ClamScan { path, use_daemon } => clamav::scan(t, path, *use_daemon)
-            .await
-            .map(|r| OpResult::ClamScanResult(Box::new(r))),
+        Op::ClamScan {
+            path,
+            use_daemon,
+            cpu_cap,
+        } => {
+            let opts = clamav::ScanOptions {
+                use_daemon: *use_daemon,
+                cpu_cap: *cpu_cap,
+            };
+            clamav::scan(t, path, opts, sweep)
+                .await
+                .map(|r| OpResult::ClamScanResult(Box::new(r)))
+        }
         Op::ClamLogs { which, lines } => {
             clamav::logs(t, *which, *lines).await.map(OpResult::Text)
         }

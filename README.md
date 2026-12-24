@@ -102,7 +102,8 @@ Le détail des choix (personas, parcours, décisions refusées) est dans **[docs
 #### Antivirus ClamAV
 - État des services `clamav-daemon` et `clamav-freshclam` (démarrer / redémarrer / arrêter) ;
 - Bases de signatures : moteur, nombre de signatures, date, mise à jour à la demande ;
-- Analyse à la demande d'un chemin (via le démon quand il est actif, sinon autonome) — lecture seule, aucun fichier n'est modifié ni supprimé ; pendant l'analyse, roue rouge et compteur de temps, puis résultats listés en clair ;
+- Analyse à la demande d'un chemin (via le démon quand il est actif, sinon autonome) — lecture seule, aucun fichier n'est modifié ni supprimé ; pendant l'analyse, roue rouge, compteur de temps et **avancement en direct** (fichier annoncé par ClamAV, nombre de fichiers vus, menaces), puis résultats listés en clair ;
+- **Plafond de processeur optionnel (70 %)** : l'analyse passe alors par un scope systemd transitoire (`CPUQuota=70%`, noyau/cgroup v2) — le reste de la machine garde ses cœurs ; le plafond impose le moteur autonome, le démon analysant dans son propre service ;
 - Journaux `clamd` et `freshclam`.
 
 #### Entretien
@@ -142,8 +143,12 @@ Le détail des choix (personas, parcours, décisions refusées) est dans **[docs
 | Politique Fail2Ban écrite sans surface d'injection | L'assistant root accepte un programme **symbolique** (`bastion-jail-policy`) qui ne prend **aucun argument** : il dépose `/etc/fail2ban/jail.d/50-bastion.conf`, dont le contenu et le chemin sont des constantes du cœur. Écriture atomique (temporaire + `rename`, liens symboliques remplacés sans être suivis), refus si Fail2Ban n'est pas installé, et **réservée à la machine locale** : la configuration système ne traverse jamais le réseau. |
 | Entretien sans racine pour l'utilisateur | Corbeille et caches appartiennent à l'utilisateur : nettoyés par l'interface (jamais par l'assistant root), chemins vérifiés dans `$HOME`, liens symboliques non suivis, cibles liées refusées. Le détail des commandes et garde-fous est dans **[docs/ENTRETIEN.md](docs/ENTRETIEN.md)**. |
 | Pas de shell | En local, exécution par argv direct. En SSH, chaque argument est échappé POSIX (`quote_shell`, testé unitairement). Aucune injection possible. |
-| Socket UNIX privée | `/run/user/<uid>/bastion.sock`, permissions 0600, vérification `SO_PEERCRED`, arrêt automatique après inactivité. |
-| Mots de passe | Jamais écrits sur le disque, effacés de la mémoire après connexion. |
+| Socket UNIX privée | Emplacement **imposé** (`/run/user/<uid>/bastion.sock`, ou un sous-dossier 0700 de `/tmp` hors session systemd), permissions 0600, dossier vérifié (vrai dossier, propriétaire, fermé au groupe et aux autres). Le chemin fourni en ligne de commande à l'assistant root ne permet donc ni de créer ni de supprimer un fichier ailleurs — un fichier existant qui n'est pas une socket est **refusé**, jamais supprimé. |
+| Identité vérifiée des deux côtés | Le serveur refuse tout client dont l'uid n'est pas l'invocateur (`SO_PEERCRED`) ; le client refuse toute socket qui n'est pas tenue par root : une socket tenue par le compte de l'utilisateur ne peut pas se faire passer pour l'assistant et fabriquer des résultats. Arrêt automatique après inactivité. |
+| Assistant intègre | Le binaire recopié hors du montage AppImage est comparé **octet pour octet** à l'application avant d'être lancé en root (et non « de la même taille ») : une substitution dans le cache utilisateur ne passe pas. |
+| Mots de passe | Jamais écrits sur le disque, effacés de la mémoire après connexion ; `Debug` masqué (un `{:?}` accidentel ne recopie ni mot de passe ni phrase de clé). |
+| Journal et configuration | Dossier `~/.config/bastion` en 0700, `journal.log` en 0600 : l'historique des commandes n'est lisible que par l'utilisateur. |
+| Sorties bornées | Une analyse de plusieurs millions de fichiers n'accumule pas sa sortie en mémoire : seul ce qui décide du verdict est conservé, plafonné à 1 Mio, lignes d'avancement écartées. |
 | Clés de serveur | Empreinte SHA256 affichée à la 1re connexion, mémorisée, alerte forte si elle change. |
 
 L'ergonomie complète (personas, parcours, système de design, décisions refusées) est étudiée dans **[docs/ERGONOMIE.md](docs/ERGONOMIE.md)**.
@@ -152,8 +157,8 @@ L'ergonomie complète (personas, parcours, système de design, décisions refus�
 
 ```bash
 # Rendre exécutable puis lancer :
-chmod +x Bastion-0.4.1-x86_64.AppImage
-./Bastion-0.4.1-x86_64.AppImage
+chmod +x Bastion-0.4.2-x86_64.AppImage
+./Bastion-0.4.2-x86_64.AppImage
 ```
 
 - **Cet ordinateur** → *Se connecter* → saisissez votre mot de passe une fois (agent polkit de votre bureau) ;
@@ -324,7 +329,8 @@ The rationale behind every choice (personas, journeys, rejected options) is deta
 #### ClamAV antivirus
 - State of the `clamav-daemon` and `clamav-freshclam` services (start / restart / stop);
 - Signature databases: engine, signature count, date, on-demand update;
-- On-demand scan of a path (through the daemon when it runs, standalone otherwise) — read-only, no file is modified or deleted; while scanning, a red spinner and a timer, then results listed in plain text;
+- On-demand scan of a path (through the daemon when it runs, standalone otherwise) — read-only, no file is modified or deleted; while scanning, a red spinner, a timer and a **live progress view** (the file ClamAV just announced, the number of files seen, threats), then results listed in plain text;
+- **Optional CPU cap (70%)**: the scan then runs inside a transient systemd scope (`CPUQuota=70%`, kernel/cgroup v2) — the rest of the machine keeps its cores; the cap forces the standalone engine, since the daemon does its work in its own service;
 - `clamd` and `freshclam` logs.
 
 #### Maintenance
@@ -364,8 +370,12 @@ The rationale behind every choice (personas, journeys, rejected options) is deta
 | Fail2Ban policy written without an injection surface | The root helper accepts a **symbolic** program (`bastion-jail-policy`) taking **no argument**: it writes `/etc/fail2ban/jail.d/50-bastion.conf`, whose content and path are core constants. Atomic write (temporary + `rename`, symlinks replaced without being followed), refused if Fail2Ban is not installed, and **restricted to the local machine**: system configuration never crosses the network. |
 | Maintenance without root for the user | Trash and caches belong to the user: cleaned by the interface (never by the root helper), paths checked inside `$HOME`, symlinks not followed, linked targets refused. Command details and safeguards are in **[docs/ENTRETIEN.md](docs/ENTRETIEN.md)**. |
 | No shell | Locally, direct argv execution. Over SSH, every argument is POSIX-escaped (`quote_shell`, unit-tested). No injection possible. |
-| Private UNIX socket | `/run/user/<uid>/bastion.sock`, permissions 0600, `SO_PEERCRED` check, automatic shutdown after inactivity. |
-| Passwords | Never written to disk, wiped from memory after connecting. |
+| Private UNIX socket | **Fixed** location (`/run/user/<uid>/bastion.sock`, or a 0700 sub-directory of `/tmp` outside a systemd session), permissions 0600, directory checked (real directory, owner, closed to group and others). The path given on the root helper's command line can therefore neither create nor delete a file elsewhere — an existing file that is not a socket is **refused**, never deleted. |
+| Mutual identity check | The server refuses any client whose uid is not the invoker (`SO_PEERCRED`); the client refuses any socket not held by root: a socket owned by the user's account cannot impersonate the helper and fabricate results. Automatic shutdown after inactivity. |
+| Helper integrity | The binary copied out of the AppImage mount is compared **byte for byte** with the application before being launched as root (not merely “same size”): a substitution in the user cache does not pass. |
+| Passwords | Never written to disk, wiped from memory after connecting; `Debug` masked (a stray `{:?}` copies neither password nor key passphrase). |
+| Journal and configuration | `~/.config/bastion` is 0700, `journal.log` is 0600: command history is readable by the user only. |
+| Bounded output | A scan over millions of files does not accumulate its output in memory: only what decides the verdict is kept, capped at 1 MiB, progress lines dropped. |
 | Server keys | SHA256 fingerprint shown on first connection, remembered, strong warning if it changes. |
 
 The complete ergonomics study (personas, journeys, design system, rejected options) is in **[docs/ERGONOMIE.md](docs/ERGONOMIE.md)** (in French).
@@ -374,8 +384,8 @@ The complete ergonomics study (personas, journeys, design system, rejected optio
 
 ```bash
 # Make executable, then run:
-chmod +x Bastion-0.4.1-x86_64.AppImage
-./Bastion-0.4.1-x86_64.AppImage
+chmod +x Bastion-0.4.2-x86_64.AppImage
+./Bastion-0.4.2-x86_64.AppImage
 ```
 
 - **This computer** → *Connect* → enter your password once (your desktop's polkit agent);

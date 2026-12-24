@@ -5,7 +5,7 @@ use crate::error::CoreError;
 use crate::exec::{CommandSpec, Program};
 use crate::model::{ClamDb, ClamLogSource, ClamScanResult};
 use crate::op::ServiceAction;
-use crate::transport::{exec_lax, ExecOutput, Transport};
+use crate::transport::{exec_lax, exec_lax_stream, ExecOutput, Transport};
 
 /// État systemd de clamav-daemon et clamav-freshclam.
 /// Retourne (démon, freshclam) : « active », « inactive », « not-found »…
@@ -82,9 +82,30 @@ pub fn parse_scan(raw: &str) -> ClamScanResult {
     }
 }
 
+/// Réglages d'une analyse.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScanOptions {
+    /// Passer par le démon quand il est actif (plus rapide).
+    pub use_daemon: bool,
+    /// Plafond de processeur, en pour cent (1 à 100), appliqué par un scope
+    /// systemd `CPUQuota`.
+    ///
+    /// Le démon analyse dans **son propre service** : plafonner `clamdscan`
+    /// ne limiterait que le client, inerte. Un plafond impose donc le moteur
+    /// autonome, où il porte réellement sur le travail.
+    pub cpu_cap: Option<u8>,
+}
+
+/// Ligne d'avancement remontée pendant l'analyse.
+pub type ScanSink<'a> = crate::transport::LineSink<'a>;
+
 /// Analyse un chemin : via le démon (clamdscan, rapide) ou en autonome
 /// (clamscan, plus lent mais sans démon). Lecture seule, jamais de
 /// suppression ni de quarantaine automatique.
+///
+/// Avec un `progress`, la sortie de l'outil est suivie **au fil de l'eau**
+/// (elle annonce chaque fichier) : c'est la matière de l'affichage en
+/// direct. Le verdict reste calculé sur la sortie complète.
 ///
 /// Quand l'analyse via le démon est demandée mais que son client manque sur
 /// la cible (paquet `clamdscan` absent : il n'est que *recommandé* par
@@ -93,31 +114,70 @@ pub fn parse_scan(raw: &str) -> ClamScanResult {
 pub async fn scan(
     t: &dyn Transport,
     path: &str,
-    use_daemon: bool,
+    opts: ScanOptions,
+    progress: Option<ScanSink<'_>>,
 ) -> Result<ClamScanResult, CoreError> {
-    if use_daemon {
-        let daemon = exec_lax(
-            t,
-            &CommandSpec::new(
-                Program::Clamdscan,
-                &["--no-summary", "--multiscan", "--fdpass", path],
-            ),
-        )
-        .await;
-        match daemon {
-            Ok(out) if !program_missing(&out) => return verdict("clamdscan", &out, true),
+    // Un plafond de processeur n'a de sens qu'en autonome (voir ScanOptions).
+    let via_daemon = opts.use_daemon && opts.cpu_cap.is_none();
+    if via_daemon {
+        let spec = daemon_spec(path);
+        let res = run(t, &spec, progress).await;
+        match res {
+            Ok(out) if !program_missing(&out) => {
+                return verdict(spec.program.name(), &out, true);
+            }
             // Client du démon absent : on continue en autonome.
             Ok(_) => {}
             Err(e) if error_program_missing(&e) => {}
             Err(e) => return Err(e),
         }
     }
-    let out = exec_lax(
-        t,
-        &CommandSpec::new(Program::Clamscan, &["-i", "-r", "--no-summary", path]),
+    let spec = standalone_spec(path, progress.is_some());
+    let spec = match opts.cpu_cap {
+        Some(percent) => spec.under_cpu_cap(percent),
+        None => spec,
+    };
+    let out = run(t, &spec, progress).await?;
+    // Le nom vient de la commande réellement lancée : sous plafond de
+    // processeur c'est `systemd-run`, et le message d'erreur doit le dire.
+    verdict(spec.program.name(), &out, false)
+}
+
+/// `clamdscan` : `--multiscan` rend un verdict par fichier. Sans `-i`,
+/// l'outil affiche « <fichier>: OK » pour chacun — la progression est donc
+/// gratuite, sans changer la commande.
+fn daemon_spec(path: &str) -> CommandSpec {
+    CommandSpec::new(
+        Program::Clamdscan,
+        &["--no-summary", "--multiscan", "--fdpass", path],
     )
-    .await?;
-    verdict("clamscan", &out, false)
+}
+
+/// `clamscan` : `--verbose` affiche « Scanning <fichier> » avant chaque
+/// fichier — la matière de l'affichage en direct. `-i` reste là pour ne pas
+/// doubler le volume avec les lignes « OK » : la progression vient des
+/// annonces, le verdict des lignes « FOUND ».
+fn standalone_spec(path: &str, progress: bool) -> CommandSpec {
+    if progress {
+        CommandSpec::new(
+            Program::Clamscan,
+            &["-i", "-r", "--no-summary", "--verbose", path],
+        )
+    } else {
+        CommandSpec::new(Program::Clamscan, &["-i", "-r", "--no-summary", path])
+    }
+}
+
+/// Exécute la commande, en suivant sa sortie si un affichage l'attend.
+async fn run(
+    t: &dyn Transport,
+    spec: &CommandSpec,
+    progress: Option<ScanSink<'_>>,
+) -> Result<ExecOutput, CoreError> {
+    match progress {
+        Some(sink) => exec_lax_stream(t, spec, sink).await,
+        None => exec_lax(t, spec).await,
+    }
 }
 
 /// Verdict d'une analyse : clamscan/clamdscan rendent 0 (rien trouvé),
@@ -183,6 +243,7 @@ pub fn action_name(action: ServiceAction) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::ScanProgress;
 
     #[test]
     fn parse_version_reelle() {
@@ -207,6 +268,36 @@ mod tests {
         assert_eq!(r.infected[0].1, "Eicar-Test-Signature");
     }
 
+    /// Comptage de l'avancement : clamscan annonce avant (`Scanning`), le
+    /// démon après (`: OK`) — chaque fichier ne doit compter qu'une fois.
+    #[test]
+    fn progression_clamscan() {
+        let mut p = ScanProgress::default();
+        assert!(p.push_line("Scanning /tmp/a.txt"));
+        assert!(p.push_line("/tmp/a.txt: OK"));
+        assert!(p.push_line("Scanning /tmp/b.txt"));
+        assert!(p.push_line("/tmp/b.txt: Eicar-Test-Signature FOUND"));
+        assert_eq!(p.files, 2, "un fichier compté une seule fois");
+        assert_eq!(p.threats, 1);
+        assert_eq!(p.current.as_deref(), Some("/tmp/b.txt"));
+        // Bruit ignoré.
+        assert!(!p.push_line("LibClamAV Warning: something"));
+        assert!(!p.push_line(""));
+        assert_eq!(p.files, 2);
+    }
+
+    #[test]
+    fn progression_clamdscan() {
+        let mut p = ScanProgress::default();
+        assert!(p.push_line("/srv/a.conf: OK"));
+        assert!(p.push_line("/srv/b.conf: OK"));
+        assert_eq!(p.files, 2);
+        assert_eq!(p.threats, 0);
+        assert_eq!(p.current.as_deref(), Some("/srv/b.conf"));
+        p.reset();
+        assert_eq!(p, ScanProgress::default());
+    }
+
     #[test]
     fn parse_scan_vide() {
         let r = parse_scan("");
@@ -227,20 +318,41 @@ mod tests {
     /// toujours le fichier EICAR.
     struct Cible {
         daemon: Reponse,
+        /// Réponse du moteur autonome (`clamscan`, ou `systemd-run` qui
+        /// l'encapsule) : le fichier EICAR par défaut.
+        autonome: ExecOutput,
         /// Programmes réellement appelés, dans l'ordre.
         seen: std::sync::Mutex<Vec<&'static str>>,
+        /// Spécifications reçues, dans l'ordre.
+        specs: std::sync::Mutex<Vec<CommandSpec>>,
     }
 
     impl Cible {
         fn new(daemon: Reponse) -> Cible {
             Cible {
                 daemon,
+                autonome: ExecOutput {
+                    stdout: "/tmp/eicar.txt: Eicar-Test-Signature FOUND\n".into(),
+                    stderr: String::new(),
+                    code: 1,
+                },
                 seen: std::sync::Mutex::new(Vec::new()),
+                specs: std::sync::Mutex::new(Vec::new()),
             }
+        }
+
+        /// Fixe la réponse du moteur autonome.
+        fn autonome(mut self, out: ExecOutput) -> Cible {
+            self.autonome = out;
+            self
         }
 
         fn seen(&self) -> Vec<&'static str> {
             self.seen.lock().unwrap().clone()
+        }
+
+        fn specs(&self) -> Vec<CommandSpec> {
+            self.specs.lock().unwrap().clone()
         }
     }
 
@@ -248,6 +360,7 @@ mod tests {
     impl Transport for Cible {
         async fn exec(&self, spec: &CommandSpec) -> Result<ExecOutput, CoreError> {
             self.seen.lock().unwrap().push(spec.program.name());
+            self.specs.lock().unwrap().push(spec.clone());
             match spec.program {
                 Program::Clamdscan => match &self.daemon {
                     Reponse::Sortie(out) => Ok(out.clone()),
@@ -258,17 +371,20 @@ mod tests {
                         program: "clamdscan".into(),
                     }),
                 },
-                Program::Clamscan => Ok(ExecOutput {
-                    stdout: "/tmp/eicar.txt: Eicar-Test-Signature FOUND\n".into(),
-                    stderr: String::new(),
-                    code: 1,
-                }),
+                Program::Clamscan | Program::SystemdRun => Ok(self.autonome.clone()),
                 other => panic!("programme inattendu : {other}"),
             }
         }
 
         fn describe(&self) -> String {
             "cible de test".into()
+        }
+    }
+
+    fn daemon() -> ScanOptions {
+        ScanOptions {
+            use_daemon: true,
+            cpu_cap: None,
         }
     }
 
@@ -287,7 +403,7 @@ mod tests {
     async fn scan_replie_sur_clamscan_si_le_client_manque() {
         for reponse in [Reponse::AbsentViaHelper, Reponse::AbsentEnDirect] {
             let t = Cible::new(reponse);
-            let r = scan(&t, "/tmp/clamtest", true).await.expect("analyse");
+            let r = scan(&t, "/tmp/clamtest", daemon(), None).await.expect("analyse");
             assert_eq!(r.infected.len(), 1);
             assert!(!r.via_daemon, "l'analyse s'est faite en autonome");
             assert_eq!(t.seen(), vec!["clamdscan", "clamscan"]);
@@ -303,7 +419,7 @@ mod tests {
             "",
             "bash: ligne 1: clamdscan : commande introuvable\n",
         )));
-        let r = scan(&t, "/tmp/clamtest", true).await.expect("analyse");
+        let r = scan(&t, "/tmp/clamtest", daemon(), None).await.expect("analyse");
         assert!(!r.via_daemon);
         assert_eq!(t.seen(), vec!["clamdscan", "clamscan"]);
     }
@@ -316,7 +432,7 @@ mod tests {
             "",
             "ERROR: Could not connect to clamd on LocalSocket /var/run/clamav/clamd.ctl\n",
         )));
-        let e = scan(&t, "/tmp/clamtest", true).await.expect_err("erreur");
+        let e = scan(&t, "/tmp/clamtest", daemon(), None).await.expect_err("erreur");
         assert!(e.to_string().contains("clamdscan"), "{e}");
         assert_eq!(t.seen(), vec!["clamdscan"], "aucun repli");
     }
@@ -330,16 +446,77 @@ mod tests {
             "",
             "ERROR: Can't open file or directory /tmp/nope: No such file or directory\n",
         )));
-        let e = scan(&t, "/tmp/nope", true).await.expect_err("erreur");
+        let e = scan(&t, "/tmp/nope", daemon(), None).await.expect_err("erreur");
         assert!(e.to_string().contains("clamdscan"), "{e}");
         assert_eq!(t.seen(), vec!["clamdscan"], "aucun repli");
+    }
+
+
+    /// Le plafond impose le moteur autonome, sous scope systemd : le démon
+    /// analyse dans son propre service, un plafond sur son client ne
+    /// limiterait rien.
+    #[tokio::test]
+    async fn plafond_passe_par_systemd_run() {
+        let t = Cible::new(Reponse::Sortie(out(0, "", "")));
+        let opts = ScanOptions {
+            use_daemon: true,
+            cpu_cap: Some(70),
+        };
+        let r = scan(&t, "/tmp/clamtest", opts, None).await.expect("analyse");
+        assert!(!r.via_daemon);
+        assert_eq!(t.seen(), vec!["systemd-run"], "aucun appel au démon");
+        let specs = t.specs();
+        assert_eq!(
+            specs[0].display(),
+            "systemd-run --scope --quiet -p CPUQuota=70% -- clamscan -i -r --no-summary /tmp/clamtest"
+        );
+        // La commande produite passe la liste blanche du helper.
+        crate::exec::validate(&specs[0]).expect("spec plafonnée valide");
+    }
+
+    /// Sans plafond, la commande reste celle d'avant : aucune régression.
+    #[tokio::test]
+    async fn sans_plafond_la_commande_ne_change_pas() {
+        let t = Cible::new(Reponse::Sortie(out(0, "", "")));
+        let opts = ScanOptions {
+            use_daemon: false,
+            cpu_cap: None,
+        };
+        scan(&t, "/tmp/clamtest", opts, None).await.expect("analyse");
+        assert_eq!(
+            t.specs()[0].display(),
+            "clamscan -i -r --no-summary /tmp/clamtest"
+        );
+    }
+
+    /// Avec un affichage en direct, l'outil est prié d'annoncer chaque
+    /// fichier (`--verbose`), et chaque ligne arrive au rappel.
+    #[tokio::test]
+    async fn analyse_en_direct_annonce_les_fichiers() {
+        let lignes = "Scanning /tmp/a.txt\n/tmp/a.txt: OK\n/tmp/eicar.txt: Eicar-Test-Signature FOUND\n";
+        let t = Cible::new(Reponse::Sortie(out(0, "", ""))).autonome(out(1, lignes, ""));
+        let vues = std::sync::Mutex::new(Vec::<String>::new());
+        let sink = |line: &str| vues.lock().unwrap().push(line.to_string());
+        let opts = ScanOptions {
+            use_daemon: false,
+            cpu_cap: None,
+        };
+        let r = scan(&t, "/tmp/clamtest", opts, Some(&sink))
+            .await
+            .expect("analyse");
+        assert_eq!(r.infected.len(), 1);
+        assert_eq!(
+            t.specs()[0].display(),
+            "clamscan -i -r --no-summary --verbose /tmp/clamtest"
+        );
+        assert_eq!(vues.lock().unwrap().len(), 3, "trois lignes remontées");
     }
 
     /// Client présent : l'analyse passe par le démon et le dit.
     #[tokio::test]
     async fn scan_via_le_demon() {
         let t = Cible::new(Reponse::Sortie(out(0, "/tmp/ok.txt: OK\n", "")));
-        let r = scan(&t, "/tmp/clamtest", true).await.expect("analyse");
+        let r = scan(&t, "/tmp/clamtest", daemon(), None).await.expect("analyse");
         assert!(r.via_daemon);
         assert!(r.infected.is_empty());
         assert_eq!(t.seen(), vec!["clamdscan"]);
@@ -358,10 +535,60 @@ mod tests {
 
         let (daemon, freshclam) = services_state(&t).await.expect("systemctl is-active");
         println!("daemon={daemon:?} freshclam={freshclam:?}");
-        assert!(daemon == "active" || daemon == "inactive", "état inattendu : {daemon}");
+        // Toute réponse de systemd est recevable : une machine de test peut
+        // avoir son démon arrêté (ou tué par le noyau, faute de mémoire).
+        assert!(!daemon.is_empty() && !freshclam.is_empty(), "état systemd vide");
 
-        let r = scan(&t, "/tmp/clamtest", daemon == "active").await.expect("scan");
+        let r = scan(&t, "/tmp/clamtest", ScanOptions { use_daemon: daemon == "active", cpu_cap: None }, None)
+            .await
+            .expect("scan");
         assert_eq!(r.infected.len(), 1, "EICAR attendu : {:?}", r.infected);
         assert!(r.infected[0].1.contains("Eicar"));
+
+        // Même analyse, suivie en direct : les lignes doivent arriver au fil
+        // de l'eau, avec le fichier annoncé avant son verdict.
+        let vues = std::sync::Mutex::new(Vec::<String>::new());
+        let sink = |line: &str| vues.lock().unwrap().push(line.to_string());
+        let r = scan(
+            &t,
+            "/tmp/clamtest2",
+            ScanOptions {
+                use_daemon: false,
+                cpu_cap: None,
+            },
+            Some(&sink),
+        )
+        .await
+        .expect("analyse en direct");
+        let lignes = vues.lock().unwrap().clone();
+        assert!(!lignes.is_empty(), "aucune ligne remontée");
+        // Dossier propre : `-i` ne laisse que les annonces, chaque fichier
+        // annoncé avant d'être analysé.
+        assert!(
+            lignes.iter().all(|l| l.starts_with("Scanning ")),
+            "annonces seules attendues : {lignes:?}"
+        );
+        assert!(r.infected.is_empty(), "dossier propre : {lignes:?}");
+    }
+
+    /// Intégration réelle du plafond (ignorée par défaut) : exige ClamAV et
+    /// systemd. Le scan doit passer par `systemd-run` et rendre un verdict.
+    #[tokio::test]
+    #[ignore = "nécessite ClamAV + systemd-run (plafond réel)"]
+    async fn integration_reelle_plafond_cpu() {
+        let t = crate::local::LocalRoot;
+        let r = scan(
+            &t,
+            "/tmp/clamtest2",
+            ScanOptions {
+                use_daemon: false,
+                cpu_cap: Some(70),
+            },
+            None,
+        )
+        .await
+        .expect("analyse plafonnée");
+        assert!(!r.via_daemon);
+        assert!(r.infected.is_empty(), "dossier propre : {:?}", r.infected);
     }
 }

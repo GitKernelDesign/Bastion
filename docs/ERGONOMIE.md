@@ -13,7 +13,7 @@
 |---|---|
 | **UFW** | Connaître l'état du pare-feu d'un coup d'œil ; l'activer/désactiver ; régler les politiques par défaut ; ajouter/supprimer des règles (port, protocole, IP source/destination, profil d'application, commentaire) ; régler la journalisation ; voir le rapport ; réinitialiser. |
 | **Fail2Ban** | Savoir si le service tourne ; lister les prisons (jails) ; voir les IP bannies ; bannir / débannir une IP ; consulter les paramètres d'une prison (bantime, findtime, maxretry) ; démarrer/arrêter/redémarrer le service ; recharger une prison ; consulter les journaux système. |
-| **ClamAV** | Voir l'état des services `clamav-daemon` et `clamav-freshclam` ; connaître la version du moteur, le nombre de signatures et leur date ; lancer une mise à jour ; analyser un chemin à la demande (lecture seule) ; consulter les journaux `clamd` et `freshclam`. |
+| **ClamAV** | Voir l'état des services `clamav-daemon` et `clamav-freshclam` ; connaître la version du moteur, le nombre de signatures et leur date ; lancer une mise à jour ; analyser un chemin à la demande (lecture seule) en voyant **ce qui est analysé en direct** (fichier annoncé, nombre de fichiers, menaces) ; **plafonner l'analyse à 70 % de processeur** pour garder la machine utilisable ; consulter les journaux `clamd` et `freshclam`. |
 | **Accès** | Travailler en local (la machine où l'app tourne) ou sur un ordinateur distant via SSH (profil de connexion enregistré). |
 | **Confiance** | Voir *ce que l'application fait* : chaque commande passée au système est journalisée, visible et compréhensible. |
 

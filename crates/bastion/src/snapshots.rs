@@ -47,6 +47,7 @@ fn cases() -> Vec<Case> {
         Case { name: "antivirus", screen: Screen::Antivirus, dark: false, size: compact, lang: Lang::Fr },
         Case { name: "antivirus-analyse", screen: Screen::Antivirus, dark: false, size: tall, lang: Lang::Fr },
         Case { name: "antivirus-client-manquant", screen: Screen::Antivirus, dark: false, size: compact, lang: Lang::Fr },
+        Case { name: "antivirus-direct", screen: Screen::Antivirus, dark: false, size: tall, lang: Lang::Fr },
         Case { name: "journal", screen: Screen::Journal, dark: false, size: wide, lang: Lang::Fr },
         Case { name: "entretien", screen: Screen::Maintenance, dark: false, size: compact, lang: Lang::Fr },
         Case { name: "entretien-etroit", screen: Screen::Maintenance, dark: false, size: Vec2::new(360.0, 780.0), lang: Lang::Fr },
@@ -102,6 +103,22 @@ fn captures() {
                     app.clam.scan_started =
                         Some(Instant::now() - Duration::from_secs(42));
                     app.pending.insert(999, Pending::ClamScan);
+                } else if case.name == "antivirus-direct" {
+                    // Analyse en cours, plafonnée, avec l'avancement en direct.
+                    app.cfg.scan_cpu_cap = true;
+                    app.clam.scan_started =
+                        Some(Instant::now() - Duration::from_secs(83));
+                    app.pending.insert(999, Pending::ClamScan);
+                    let mut live = ScanProgress::default();
+                    for line in [
+                        "Scanning /home/benjamin/Téléchargements/archives/rapport-annuel-2026.pdf",
+                        "/home/benjamin/Téléchargements/archives/rapport-annuel-2026.pdf: OK",
+                        "Scanning /home/benjamin/Téléchargements/archives/photos/vacances.tar.gz",
+                        "/home/benjamin/Téléchargements/archives/photos/vacances.tar.gz: Eicar-Test-Signature FOUND",
+                    ] {
+                        live.push_line(line);
+                    }
+                    app.clam.live = Some(live);
                 } else if case.name == "antivirus-client-manquant" {
                     // ClamAV installé, client du démon absent : bandeau de
                     // réparation au-dessus des cartes.

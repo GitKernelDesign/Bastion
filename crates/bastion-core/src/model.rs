@@ -272,6 +272,67 @@ pub struct ClamScanResult {
     pub via_daemon: bool,
 }
 
+/// Avancement d'une analyse, reconstruit à partir des lignes de sortie :
+/// `Scanning <fichier>` (clamscan, avant analyse), `<fichier>: OK` et
+/// `<fichier>: <signature> FOUND` (les deux moteurs, après analyse).
+///
+/// Purement descriptif : le verdict, lui, vient de
+/// [`crate::clamav::parse_scan`] sur la sortie complète.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanProgress {
+    /// Dernier fichier annoncé ou traité.
+    pub current: Option<String>,
+    /// Fichiers traités, comptés une seule fois quel que soit le moteur.
+    pub files: u64,
+    /// Menaces détectées jusque-là.
+    pub threats: u64,
+    /// Le moteur annonce les fichiers avant de les analyser (`clamscan`) :
+    /// les lignes « : OK » ne doivent alors pas les compter deux fois.
+    announced: bool,
+}
+
+impl ScanProgress {
+    /// Intègre une ligne de sortie. Retourne `true` si l'état a changé.
+    pub fn push_line(&mut self, line: &str) -> bool {
+        let line = line.trim();
+        if line.is_empty() {
+            return false;
+        }
+        // clamscan : « Scanning <chemin> », annoncé avant l'analyse.
+        if let Some(path) = line.strip_prefix("Scanning ") {
+            self.announced = true;
+            self.current = Some(path.trim().to_string());
+            self.files += 1;
+            return true;
+        }
+        // Les deux moteurs : « <chemin>: OK » ou « <chemin>: <sig> FOUND ».
+        if let Some(hit) = line.strip_suffix(" FOUND") {
+            if let Some((path, _signature)) = hit.split_once(": ") {
+                self.threats += 1;
+                self.current = Some(path.trim().to_string());
+                if !self.announced {
+                    self.files += 1;
+                }
+                return true;
+            }
+            return false;
+        }
+        if let Some(path) = line.strip_suffix(": OK") {
+            self.current = Some(path.trim().to_string());
+            if !self.announced {
+                self.files += 1;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Réinitialise pour une nouvelle analyse.
+    pub fn reset(&mut self) {
+        *self = ScanProgress::default();
+    }
+}
+
 /// Journal ClamAV lisible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClamLogSource {

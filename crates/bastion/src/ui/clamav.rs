@@ -2,12 +2,12 @@
 //! la demande et résultat en place. Lecture seule pour les fichiers : aucune
 //! suppression ni quarantaine automatique.
 
-use crate::app::{ConfirmData, ConfirmKind, GuiApp, Modal, Pending};
+use crate::app::{ConfirmData, ConfirmKind, GuiApp, Modal, Pending, SCAN_CPU_CAP};
 use crate::components;
 use crate::icons;
 use crate::theme::{space, text, Palette};
 use bastion_core::install::Service;
-use bastion_core::model::ClamLogSource;
+use bastion_core::model::{ClamLogSource, ScanProgress};
 use bastion_core::op::{Op, ServiceAction};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText};
 use std::time::{Duration, Instant};
@@ -468,6 +468,21 @@ fn scan_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(space::S);
         components::hint(ui, p, t.clam_scan_daemon_note);
 
+        // Plafond de processeur : réglage persistant, verrouillé pendant une
+        // analyse (elle est déjà lancée).
+        ui.add_space(space::XS);
+        let cap_on = app.cfg.scan_cpu_cap;
+        if components::check_row(ui, p, cap_on, !busy, t.clam_cpu_cap, "")
+            .clicked()
+            && !busy
+        {
+            app.cfg.scan_cpu_cap = !cap_on;
+            app.cfg.save();
+        }
+        if app.cfg.scan_cpu_cap {
+            components::hint(ui, p, t.clam_cpu_cap_note);
+        }
+
         // Résultat de la dernière analyse, en place (pas de popin).
         ui.add_space(space::M);
         match &app.clam.last_scan {
@@ -549,16 +564,22 @@ fn scan_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
                     });
             }
         }
+        // Avancement en direct : le fichier annoncé, puis les compteurs.
+        if busy {
+            live_block(app, ui, p);
+        }
     });
 
     if scan && !busy {
         let path = app.clam.scan_path.trim().to_string();
         app.clam.scan_started = Some(Instant::now());
+        app.clam.live = Some(ScanProgress::default());
         app.send_op(
             Pending::ClamScan,
             Op::ClamScan {
                 path,
                 use_daemon: daemon_active,
+                cpu_cap: app.cfg.scan_cpu_cap.then_some(SCAN_CPU_CAP),
             },
         );
     }
@@ -573,6 +594,51 @@ fn scan_card(app: &mut GuiApp, ui: &mut egui::Ui, p: &Palette) {
             app.toasts.info(t.journal_copied_toast.to_string());
         }
     }
+}
+
+/// Avancement de l'analyse en cours : le fichier que l'outil vient
+/// d'annoncer, puis le nombre de fichiers vus et les menaces. Minimal, mais
+/// c'est ce qui dit que le travail avance.
+fn live_block(app: &GuiApp, ui: &mut egui::Ui, p: &Palette) {
+    let t = app.tr;
+    let Some(live) = app.clam.live.as_ref() else {
+        return;
+    };
+    ui.add_space(space::S);
+    ui.spacing_mut().item_spacing.y = 3.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(t.clam_live_file)
+                .size(text::MICRO)
+                .color(p.text_secondary)
+                .family(egui::FontFamily::Name("Medium".into())),
+        );
+        ui.label(
+            RichText::new(match &live.current {
+                Some(path) => components::ellipsize(path, 88),
+                None => "…".to_string(),
+            })
+            .monospace()
+            .size(text::MONO)
+            .color(p.text),
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(format!("{} {}", thousands(live.files), t.clam_live_files))
+                .size(text::SMALL)
+                .color(p.text_secondary),
+        );
+        if live.threats > 0 {
+            ui.label(RichText::new("·").size(text::SMALL).color(p.text_secondary));
+            ui.label(
+                RichText::new(format!("{} {}", live.threats, t.clam_scan_threats))
+                    .size(text::SMALL)
+                    .color(p.danger)
+                    .family(egui::FontFamily::Name("Medium".into())),
+            );
+        }
+    });
 }
 
 /// Compteur d'analyse compact : `0:07`, `12:03`, `1:02:09`.

@@ -310,14 +310,61 @@ pub fn card<R>(
     })
 }
 
+/// Marge intérieure d'une carte (les quatre côtés).
+const CARD_MARGIN: f32 = 16.0;
+
+/// Épaisseur du trait de bordure d'une carte. Comptée deux fois dans la
+/// hauteur extérieure (haut et bas), d'où sa présence dans la mesure
+/// ci-dessous.
+const CARD_STROKE: f32 = 1.0;
+
+/// La tuile en cours de rendu fait-elle partie d'une rangée à égaliser ?
+/// Posé par [`tile_grid`] le temps d'une tuile : la carte remplit alors la
+/// hauteur disponible de sa colonne, au lieu de s'arrêter à son contenu.
+fn tile_fill_id() -> egui::Id {
+    egui::Id::unique("bastion_tuile_remplir")
+}
+
+/// Hauteur **naturelle** de la dernière carte rendue, marges comprises.
+fn tile_natural_id() -> egui::Id {
+    egui::Id::unique("bastion_tuile_hauteur_naturelle")
+}
+
 /// Cadre de carte : fond, bordure, rayon. Plat, sans ombre superflue.
 fn card_frame<R>(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui) -> R) -> R {
+    // Rangée de tuiles : une carte plus courte s'étire jusqu'à la plus haute.
+    // Le drapeau est **consommé** (et non simplement lu) : une carte imbriquée
+    // dans le corps d'une autre ne s'étire pas, seule la carte de la tuile
+    // remplit la colonne.
+    let fill = ui
+        .data_mut(|d| d.remove_temp::<bool>(tile_fill_id()))
+        .unwrap_or(false);
     Frame::NONE
         .fill(p.card)
-        .stroke(Stroke::new(1.0, p.border))
+        .stroke(Stroke::new(CARD_STROKE, p.border))
         .corner_radius(CornerRadius::same(shape::R_CARD))
-        .inner_margin(Margin::same(16))
-        .show(ui, body)
+        .inner_margin(Margin::same(CARD_MARGIN as i8))
+        .show(ui, |ui| {
+            let out = body(ui);
+            // Hauteur voulue par le contenu seul : c'est elle que la rangée
+            // compare d'une frame à l'autre, jamais la hauteur étirée — sans
+            // quoi l'alignement se figerait et ne redescendrait plus. La
+            // hauteur extérieure d'un `Frame` vaut le contenu plus les deux
+            // marges intérieures **et** les deux traits de bordure
+            // (`egui::Frame::outer_rect`).
+            let natural = ui.min_rect().height() + 2.0 * (CARD_MARGIN + CARD_STROKE);
+            ui.data_mut(|d| d.insert_temp(tile_natural_id(), natural));
+            if fill {
+                // Remplir l'espace restant de la colonne : la marge et
+                // l'espacement sont déjà décomptés par egui, donc l'appui
+                // tombe exactement sur la hauteur de la rangée.
+                let remaining = ui.available_height();
+                if remaining.is_finite() && remaining > 0.5 {
+                    ui.allocate_space(Vec2::new(0.0, remaining));
+                }
+            }
+            out
+        })
         .inner
 }
 
@@ -1071,11 +1118,37 @@ pub fn tile_grid(
     let mut i = 0usize;
     while i < tiles {
         let row = cols.min(tiles - i);
+        // Hauteur de la rangée : la plus haute des cartes mesurées à la frame
+        // précédente. egui étant immédiat, on ne peut pas connaître la hauteur
+        // d'une carte avant de l'avoir dessinée ; on aligne donc sur la mesure
+        // précédente, puis on redemande une frame si elle a changé.
+        let row_id = ui.scope_id().with(("bastion_rangée", i / cols));
+        let target = ui.data(|d| d.get_temp::<f32>(row_id)).unwrap_or_default();
+        let mut natural_max = 0.0f32;
         ui.columns(cols, |cols_ui| {
             for (j, col) in cols_ui.iter_mut().take(row).enumerate() {
-                render(col, p, i + j);
+                col.data_mut(|d| d.remove_temp::<f32>(tile_natural_id()));
+                // La colonne est bornée à la hauteur de la rangée : les cartes
+                // qui la remplissent s'arrêtent donc toutes au même niveau.
+                let size = Vec2::new(
+                    col.available_width(),
+                    if target > 0.0 { target } else { f32::INFINITY },
+                );
+                col.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |cell| {
+                    cell.data_mut(|d| d.insert_temp(tile_fill_id(), target > 0.0));
+                    render(cell, p, i + j);
+                    cell.data_mut(|d| d.remove_temp::<bool>(tile_fill_id()));
+                });
+                let natural = col
+                    .data(|d| d.get_temp::<f32>(tile_natural_id()))
+                    .unwrap_or_default();
+                natural_max = natural_max.max(natural);
             }
         });
+        if (natural_max - target).abs() > 0.5 {
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|d| d.insert_temp(row_id, natural_max));
         i += row;
         if i < tiles {
             ui.add_space(TILE_GAP_Y);
@@ -1154,6 +1227,124 @@ mod tests {
         // Dégradés raisonnables : jamais zéro colonne.
         assert_eq!(tile_cols(0.0, 340.0, 2), 1, "largeur nulle : une colonne");
         assert_eq!(tile_cols(500.0, 340.0, 0), 1, "max_cols nul : une colonne");
+    }
+
+    /// Deux cartes côte à côte s'alignent sur la plus haute : la plus courte
+    /// s'étire, et les deux gardent la même hauteur — vérifié sur deux frames,
+    /// puisque la mesure d'une rangée vient de la frame précédente.
+    #[test]
+    fn deux_cartes_cote_a_cote_meme_hauteur() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let p = palette();
+        let mut hauteurs = [0.0f32; 2];
+        for pass in 0..2 {
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                time: Some(1.0 + pass as f64),
+                ..Default::default()
+            });
+            ctx.root_ui(|ui| {
+                // Deux contenus très différents : une ligne contre six.
+                tile_grid(ui, &p, 300.0, 2, |ui, p, i| {
+                    card(ui, p, "Carte", |_| {}, |ui| {
+                        for n in 0..if i == 0 { 1 } else { 6 } {
+                            ui.label(format!("ligne {n}"));
+                        }
+                    });
+                    hauteurs[i] = ui.min_rect().height();
+                });
+            });
+            let mut output = ctx.end_pass();
+            output.textures_delta.clear();
+        }
+        assert!(hauteurs[0] > 0.0 && hauteurs[1] > 0.0, "cartes mesurées");
+        assert!(
+            (hauteurs[0] - hauteurs[1]).abs() < 1.0,
+            "hauteurs différentes : {:.1} px contre {:.1} px",
+            hauteurs[0],
+            hauteurs[1]
+        );
+    }
+
+    /// Une carte imbriquée dans le corps d'une tuile garde sa hauteur
+    /// naturelle : seule la carte de la tuile remplit la colonne.
+    #[test]
+    fn carte_imbriquee_ne_s_etire_pas() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let p = palette();
+        let mut interieure = 0.0f32;
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            time: Some(1.0),
+            ..Default::default()
+        });
+        ctx.root_ui(|ui| {
+            let size = Vec2::new(320.0, 400.0);
+            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |cell| {
+                cell.data_mut(|d| d.insert_temp(tile_fill_id(), true));
+                card_frame(cell, &p, |ui| {
+                    ui.label("dehors");
+                    let avant = ui.min_rect().max.y;
+                    card_frame(ui, &p, |ui| {
+                        ui.label("dedans");
+                    });
+                    interieure = ui.min_rect().max.y
+                        - avant
+                        - ui.style().spacing.item_spacing.y;
+                });
+            });
+        });
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+        assert!(
+            interieure > 20.0 && interieure < 100.0,
+            "carte imbriquée étirée : {interieure:.1} px"
+        );
+    }
+
+    /// Une carte seule (ou une rangée d'une tuile) n'est pas étirée : la
+    /// rangée ne fait que rejoindre la plus haute, pas la fenêtre.
+    #[test]
+    fn une_seule_carte_garde_sa_hauteur() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let p = palette();
+        let mut hauteurs = [0.0f32; 2];
+        for pass in 0..2 {
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 2000.0),
+                )),
+                time: Some(1.0 + pass as f64),
+                ..Default::default()
+            });
+            ctx.root_ui(|ui| {
+                tile_grid(ui, &p, 300.0, 1, |ui, p, _| {
+                    card(ui, p, "Carte", |_| {}, |ui| {
+                        ui.label("une seule ligne");
+                    });
+                    hauteurs[pass] = ui.min_rect().height();
+                });
+            });
+            let mut output = ctx.end_pass();
+            output.textures_delta.clear();
+        }
+        assert!(
+            (hauteurs[0] - hauteurs[1]).abs() < 1.0,
+            "la carte a été étirée : {:.1} puis {:.1}",
+            hauteurs[0],
+            hauteurs[1]
+        );
+        assert!(hauteurs[1] < 300.0, "hauteur restée celle du contenu");
     }
 
     /// Mode compact : bascule exactement à COMPACT_MAX_WIDTH.

@@ -140,16 +140,19 @@ pub fn parse_seconds(raw: &str) -> Option<u64> {
     if let Ok(n) = s.parse::<u64>() {
         return Some(n);
     }
-    // Un seul suffixe, préfixé d'un entier non signé.
-    let (num, unit) = s.split_at(s.len().saturating_sub(1));
+    // Un seul suffixe, préfixé d'un entier non signé. La découpe se fait sur
+    // une frontière de caractère : une entrée non ASCII (« 1é ») ne doit pas
+    // faire paniquer le parseur.
+    let (idx, unit) = s.char_indices().last()?;
+    let num = &s[..idx];
     let n: u64 = num.trim().parse().ok()?;
-    let mult = match unit.to_ascii_lowercase().as_str() {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3600,
-        "d" => 86_400,
-        "w" => 604_800,
-        "y" => 31_536_000,
+    let mult = match unit.to_ascii_lowercase() {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86_400,
+        'w' => 604_800,
+        'y' => 31_536_000,
         _ => return None,
     };
     n.checked_mul(mult)
@@ -158,6 +161,20 @@ pub fn parse_seconds(raw: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Une durée non ASCII ne doit pas faire paniquer le parseur.
+    #[test]
+    fn duree_supportee_meme_non_ascii() {
+        assert_eq!(parse_seconds("1h"), Some(3600));
+        assert_eq!(parse_seconds(" 30m "), Some(1800));
+        assert_eq!(parse_seconds("1é"), None);
+        assert_eq!(parse_seconds("é"), None);
+        assert_eq!(parse_seconds("h"), None);
+        // Espaces tolérés entre le nombre et l'unité (comportement existant).
+        assert_eq!(parse_seconds("1 h"), Some(3600));
+        assert_eq!(parse_seconds(""), None);
+        assert_eq!(parse_seconds("999999999999999999999y"), None);
+    }
 
     #[test]
     fn contenu_fige_et_coherent() {

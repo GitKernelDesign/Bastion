@@ -337,24 +337,36 @@ fn epoch_secs(t: SystemTime) -> u64 {
 fn local_offset_secs() -> i64 {
     use std::sync::OnceLock;
     static OFFSET: OnceLock<i64> = OnceLock::new();
-    *OFFSET.get_or_init(|| {
-        std::process::Command::new("date")
+    *OFFSET.get_or_init(|| decalage_horaire().unwrap_or(0))
+}
+
+/// Lit `date +%z` (« +0100 ») et rend le décalage en secondes.
+fn decalage_horaire() -> Option<i64> {
+    // Chemin absolu (comme toutes les commandes du cœur) et lecture
+        // caractère par caractère : ni détournement par `PATH`, ni découpe au
+        // milieu d'un caractère non ASCII.
+        let bin = ["/usr/bin/date", "/bin/date"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).is_file())?;
+        let out = std::process::Command::new(bin)
             .arg("+%z")
             .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| {
-                let s = s.trim().to_string();
-                if s.len() < 5 || !s.starts_with(['+', '-']) {
-                    return None;
-                }
-                let sign = if s.starts_with('-') { -1 } else { 1 };
-                let h: i64 = s[1..3].parse().ok()?;
-                let m: i64 = s[3..5].parse().ok()?;
-                Some(sign * (h * 3600 + m * 60))
-            })
-            .unwrap_or(0)
-    })
+            .ok()?;
+        let texte = String::from_utf8(out.stdout).ok()?;
+        let texte = texte.trim();
+        let mut chars = texte.chars();
+        let sign = match chars.next()? {
+            '+' => 1,
+            '-' => -1,
+            _ => return None,
+        };
+        let chiffres: String = chars.collect();
+        if chiffres.len() != 4 || !chiffres.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let h: i64 = chiffres[..2].parse().ok()?;
+        let m: i64 = chiffres[2..].parse().ok()?;
+    Some(sign * (h * 3600 + m * 60))
 }
 
 fn epoch_to_date(days: u64) -> String {

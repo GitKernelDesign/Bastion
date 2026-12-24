@@ -20,6 +20,10 @@ pub enum Program {
     Journalctl,
     Clamscan,
     Clamdscan,
+    /// `systemd-run` : **un seul usage**, plafonner une analyse ClamAV
+    /// (`--scope -p CPUQuota=N% -- clamscan …`, voir [`validate_systemd_run`]).
+    /// Rien d'autre ne peut être lancé par ce programme.
+    SystemdRun,
     // ── Entretien (nettoyage de routine d'un système Debian) ──────────────
     /// Gestionnaire de paquets : seules quelques sous-commandes de
     /// nettoyage sont autorisées (voir [`validate_apt_get`]).
@@ -52,6 +56,7 @@ impl Program {
             Program::Journalctl => "journalctl",
             Program::Clamscan => "clamscan",
             Program::Clamdscan => "clamdscan",
+            Program::SystemdRun => "systemd-run",
             Program::AptGet => "apt-get",
             Program::SystemdTmpfiles => "systemd-tmpfiles",
             Program::DpkgQuery => "dpkg-query",
@@ -73,6 +78,7 @@ impl Program {
             "journalctl" => Some(Program::Journalctl),
             "clamscan" => Some(Program::Clamscan),
             "clamdscan" => Some(Program::Clamdscan),
+            "systemd-run" => Some(Program::SystemdRun),
             "apt-get" => Some(Program::AptGet),
             "systemd-tmpfiles" => Some(Program::SystemdTmpfiles),
             "dpkg-query" => Some(Program::DpkgQuery),
@@ -128,6 +134,27 @@ impl CommandSpec {
         }
         s
     }
+
+    /// Même commande, exécutée dans un scope systemd plafonné à `percent` %
+    /// d'un processeur. Seule cette forme est acceptée par
+    /// [`validate_systemd_run`] : le plafond est appliqué par le noyau
+    /// (cgroup v2), pas par une politesse de l'outil.
+    pub fn under_cpu_cap(self, percent: u8) -> CommandSpec {
+        let quota = format!("CPUQuota={}%", percent.clamp(1, CPU_CAP_MAX));
+        let mut args: Vec<String> = vec![
+            "--scope".into(),
+            "--quiet".into(),
+            "-p".into(),
+            quota,
+            "--".into(),
+            self.program.name().into(),
+        ];
+        args.extend(self.args);
+        CommandSpec {
+            program: Program::SystemdRun,
+            args,
+        }
+    }
 }
 
 /// Échappement POSIX : tout est entre apostrophes, les apostrophes internes
@@ -182,6 +209,7 @@ pub fn validate(spec: &CommandSpec) -> Result<(), String> {
         Program::Journalctl => validate_journalctl(&spec.args),
         Program::Clamscan => validate_clamscan(&spec.args),
         Program::Clamdscan => validate_clamdscan(&spec.args),
+        Program::SystemdRun => validate_systemd_run(&spec.args),
         Program::AptGet => validate_apt_get(&spec.args),
         Program::SystemdTmpfiles => validate_systemd_tmpfiles(&spec.args),
         Program::DpkgQuery => validate_dpkg_query(&spec.args),
@@ -419,6 +447,10 @@ fn clam_path_ok(p: &str) -> bool {
 
 /// `clamscan` : soit `--version`, soit analyse de 1 à 4 chemins absolus
 /// sûrs avec les seuls indicateurs de lecture autorisés.
+///
+/// `--verbose` est admis : il fait afficher `Scanning <fichier>` puis
+/// `<fichier>: OK` pour chaque fichier, matière première de l'affichage en
+/// direct. Il n'écrit rien et ne change pas le verdict.
 fn validate_clamscan(args: &[String]) -> Result<(), String> {
     if args.len() == 1 && args[0] == "--version" {
         return Ok(());
@@ -426,7 +458,8 @@ fn validate_clamscan(args: &[String]) -> Result<(), String> {
     let mut paths = 0;
     for a in args {
         match a.as_str() {
-            "-r" | "-i" | "--infected" | "--no-summary" | "--suppress-ok-results" | "--cross-fs" => {}
+            "-r" | "-i" | "--infected" | "--no-summary" | "--suppress-ok-results"
+            | "--cross-fs" | "--verbose" => {}
             other => {
                 if !clam_path_ok(other) {
                     return Err(format!("chemin d'analyse non autorisé : « {other} »"));
@@ -464,6 +497,65 @@ fn validate_clamdscan(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Part maximale de processeur qu'un plafond peut demander (en pour cent).
+pub const CPU_CAP_MAX: u8 = 100;
+
+/// `systemd-run` : **une seule forme**, le plafond d'une analyse autonome.
+///
+/// ```text
+/// systemd-run --scope --quiet -p CPUQuota=<1..100>% -- clamscan <args>
+/// ```
+///
+/// Tout le reste est refusé : pas d'unité nommée, pas de variable
+/// d'environnement, pas d'autre propriété, pas d'autre programme — la seule
+/// commande encapsulable est `clamscan`, elle-même validée. Un scope
+/// transitoire ne survit pas à la commande : rien n'est laissé derrière.
+fn validate_systemd_run(args: &[String]) -> Result<(), String> {
+    const PREFIX: &str = "--scope";
+    const QUIET: &str = "--quiet";
+    const PROP: &str = "-p";
+    const SEP: &str = "--";
+    match args.first().map(String::as_str) {
+        Some(PREFIX) => {}
+        _ => return Err("systemd-run : « --scope » attendu".into()),
+    }
+    if args.get(1).map(String::as_str) != Some(QUIET) {
+        return Err("systemd-run : « --quiet » attendu".into());
+    }
+    if args.get(2).map(String::as_str) != Some(PROP) {
+        return Err("systemd-run : « -p » attendu".into());
+    }
+    let prop = args
+        .get(3)
+        .ok_or("systemd-run : propriété manquante")?;
+    let quota = prop
+        .strip_prefix("CPUQuota=")
+        .and_then(|v| v.strip_suffix('%'))
+        .ok_or("systemd-run : seule la propriété « CPUQuota=<n>% » est autorisée")?;
+    let percent: u8 = quota
+        .parse()
+        .map_err(|_| format!("systemd-run : plafond illisible « {quota} »"))?;
+    if percent == 0 || percent > CPU_CAP_MAX {
+        return Err(format!(
+            "systemd-run : plafond hors bornes (1 à {CPU_CAP_MAX} %)"
+        ));
+    }
+    if args.get(4).map(String::as_str) != Some(SEP) {
+        return Err("systemd-run : séparateur « -- » attendu".into());
+    }
+    // Commande encapsulée : `clamscan` uniquement, avec ses propres règles.
+    match args.get(5).map(String::as_str) {
+        Some("clamscan") => {}
+        Some(other) => {
+            return Err(format!(
+                "systemd-run : seul « clamscan » peut être plafonné, pas « {other} »"
+            ))
+        }
+        None => return Err("systemd-run : commande manquante après « -- »".into()),
+    }
+    validate_clamscan(&args[6..])
+}
+
 fn validate_ufw(args: &[String]) -> Result<(), String> {
     let first = args.first().map(|s| s.as_str()).unwrap_or_default();
     match first {
@@ -491,20 +583,22 @@ fn validate_ufw(args: &[String]) -> Result<(), String> {
                 Err("forme « default <allow|deny|reject> <incoming|outgoing|routed> » attendue".into())
             }
         }
-        "logging" => {
-            let lvl = args.get(1).map(|s| s.as_str()).unwrap_or_default();
+        "logging" if args.len() == 2 => {
+            let lvl = args[1].as_str();
             matches!(lvl, "on" | "off" | "low" | "medium" | "high" | "full")
                 .then_some(())
                 .ok_or_else(|| "niveau de journalisation inconnu".to_string())
         }
+        "logging" => Err("forme « logging <niveau> » attendue".into()),
         "app" => match args.get(1).map(|s| s.as_str()) {
             Some("list") | Some("--list-available") if args.len() == 2 => Ok(()),
             _ => Err("sous-commande ufw app non autorisée".into()),
         },
-        "show" => match args.get(1).map(|s| s.as_str()) {
-            Some("listening") | Some("report") | Some("raw") => Ok(()),
+        "show" if args.len() == 2 => match args[1].as_str() {
+            "listening" | "report" | "raw" => Ok(()),
             _ => Err("sous-commande ufw show non autorisée".into()),
         },
+        "show" => Err("forme « show <listening|report|raw> » attendue".into()),
         "--force" => {
             // --force delete NUM : suppression sans prompt.
             // --force enable   : activation sans confirmation interactive.
@@ -645,13 +739,14 @@ fn validate_f2b(args: &[String]) -> Result<(), String> {
                 Err("forme « reload [jail] » attendue".into())
             }
         }
-        "restart" | "unban" | "banned" => {
-            if args.len() <= 2 {
-                Ok(())
-            } else {
-                Err("trop d'arguments".into())
-            }
-        }
+        // `restart` ne prend rien, `banned` liste tout ou un bassin, `unban`
+        // prend une seule adresse : aucune forme libre ne subsiste.
+        "restart" if args.len() == 1 => Ok(()),
+        "banned" if args.len() == 1 || (args.len() == 2 && is_jail(&args[1])) => Ok(()),
+        "unban" if args.len() == 2 && is_ip(&args[1]) => Ok(()),
+        "restart" | "banned" | "unban" => Err(format!(
+            "forme « {first} [jail|ip] » attendue"
+        )),
         _ => Err(format!("commande fail2ban-client non autorisée : « {first} »")),
     }
 }
@@ -659,6 +754,12 @@ fn validate_f2b(args: &[String]) -> Result<(), String> {
 fn validate_systemctl(args: &[String]) -> Result<(), String> {
     if args.len() < 2 || args.len() > 3 {
         return Err("systemctl attend 2 à 3 arguments".into());
+    }
+    // Avec trois arguments, le jeton du milieu doit être « --now » : sinon
+    // `systemctl stop autre-unité fail2ban` arrêterait aussi une unité hors
+    // liste blanche (systemctl accepte plusieurs unités à la suite).
+    if args.len() == 3 && args[1] != "--now" {
+        return Err(format!("option systemctl non autorisée : « {} »", args[1]));
     }
     let action = args[0].as_str();
     let unit = args.last().unwrap();
@@ -802,6 +903,12 @@ mod tests {
         assert!(validate(&spec(Program::Ufw, &["reset"])).is_ok());
         assert!(validate(&spec(Program::Ufw, &["default", "deny", "incoming"])).is_ok());
         assert!(validate(&spec(Program::Ufw, &["default", "deny", "hostile"])).is_err());
+        assert!(validate(&spec(Program::Ufw, &["logging", "low"])).is_ok());
+        assert!(validate(&spec(Program::Ufw, &["show", "raw"])).is_ok());
+        // Arguments en trop : refusés, la forme est fermée.
+        assert!(validate(&spec(Program::Ufw, &["logging", "low", "x"])).is_err());
+        assert!(validate(&spec(Program::Ufw, &["logging"])).is_err());
+        assert!(validate(&spec(Program::Ufw, &["show", "raw", "x"])).is_err());
     }
 
     #[test]
@@ -818,6 +925,15 @@ mod tests {
             validate(&spec(Program::Fail2banClient, &["set", "sshd", "unbanip", "x; id"])).is_err()
         );
         assert!(validate(&spec(Program::Fail2banClient, &["reload", "sshd"])).is_ok());
+        assert!(validate(&spec(Program::Fail2banClient, &["banned"])).is_ok());
+        assert!(validate(&spec(Program::Fail2banClient, &["banned", "sshd"])).is_ok());
+        assert!(validate(&spec(Program::Fail2banClient, &["restart"])).is_ok());
+        assert!(validate(&spec(Program::Fail2banClient, &["unban", "1.2.3.4"])).is_ok());
+        // Formes libres refusées : plus aucun argument n'échappe à la liste.
+        assert!(validate(&spec(Program::Fail2banClient, &["restart", "x"])).is_err());
+        assert!(validate(&spec(Program::Fail2banClient, &["banned", "a b"])).is_err());
+        assert!(validate(&spec(Program::Fail2banClient, &["unban"])).is_err());
+        assert!(validate(&spec(Program::Fail2banClient, &["unban", "1.2.3.4", "x"])).is_err());
     }
 
     #[test]
@@ -825,6 +941,11 @@ mod tests {
         assert!(validate(&spec(Program::Systemctl, &["restart", "fail2ban"])).is_ok());
         assert!(validate(&spec(Program::Systemctl, &["is-active", "fail2ban.service"])).is_ok());
         assert!(validate(&spec(Program::Systemctl, &["start", "nginx"])).is_err());
+        // Trois arguments : seul « --now » est admis au milieu, sinon
+        // `systemctl stop nginx fail2ban` agirait sur une unité hors liste.
+        assert!(validate(&spec(Program::Systemctl, &["restart", "--now", "fail2ban"])).is_ok());
+        assert!(validate(&spec(Program::Systemctl, &["stop", "nginx", "fail2ban"])).is_err());
+        assert!(validate(&spec(Program::Systemctl, &["stop", "--force", "fail2ban"])).is_err());
         assert!(
             validate(&spec(Program::Journalctl, &["-u", "fail2ban", "-n", "200", "--no-pager"])).is_ok()
         );
@@ -1052,6 +1173,61 @@ mod tests {
 
     /// Le programme du helper est reconstruit depuis son nom : aucun
     /// programme hors liste ne peut être obtenu par un nom inconnu.
+    /// `systemd-run` n'accepte qu'une forme : le plafond d'une analyse.
+    #[test]
+    fn whitelist_systemd_run() {
+        let ok = [
+            vec!["--scope", "--quiet", "-p", "CPUQuota=70%", "--", "clamscan", "-i", "-r", "--no-summary", "/home"],
+            vec!["--scope", "--quiet", "-p", "CPUQuota=100%", "--", "clamscan", "-r", "--verbose", "/tmp"],
+        ];
+        for args in ok {
+            let spec = CommandSpec::new(Program::SystemdRun, &args);
+            assert!(validate(&spec).is_ok(), "refusé à tort : {}", spec.display());
+        }
+        let ko = [
+            // Unité nommée : le scope sortirait du périmètre.
+            vec!["--unit=evil", "--scope", "--quiet", "-p", "CPUQuota=70%", "--", "clamscan", "/tmp"],
+            // Autre propriété que le plafond.
+            vec!["--scope", "--quiet", "-p", "MemoryMax=1G", "--", "clamscan", "/tmp"],
+            // Plafond hors bornes ou illisible.
+            vec!["--scope", "--quiet", "-p", "CPUQuota=0%", "--", "clamscan", "/tmp"],
+            vec!["--scope", "--quiet", "-p", "CPUQuota=101%", "--", "clamscan", "/tmp"],
+            vec!["--scope", "--quiet", "-p", "CPUQuota=abc%", "--", "clamscan", "/tmp"],
+            // Programme encapsulé non autorisé.
+            vec!["--scope", "--quiet", "-p", "CPUQuota=70%", "--", "sh", "-c", "id"],
+            vec!["--scope", "--quiet", "-p", "CPUQuota=70%", "--", "clamdscan", "/tmp"],
+            // Arguments du clamscan encapsulé non validés.
+            vec!["--scope", "--quiet", "-p", "CPUQuota=70%", "--", "clamscan", "--remove", "/tmp"],
+            vec!["--scope", "--quiet", "-p", "CPUQuota=70%", "--", "clamscan", "etc"],
+            vec!["--scope", "--quiet", "-p", "CPUQuota=70%", "--", "clamscan", "/proc/1"],
+            // Forme incomplète.
+            vec!["--scope", "-p", "CPUQuota=70%", "--", "clamscan", "/tmp"],
+            vec!["--scope", "--quiet", "-p", "CPUQuota=70%", "clamscan", "/tmp"],
+            vec!["--scope", "--quiet", "-p", "CPUQuota=70%", "--"],
+        ];
+        for args in ko {
+            let spec = CommandSpec::new(Program::SystemdRun, &args);
+            assert!(validate(&spec).is_err(), "accepté à tort : {}", spec.display());
+        }
+    }
+
+    /// La commande plafonnée produite par le cœur franchit sa propre liste
+    /// blanche, et le plafond est borné.
+    #[test]
+    fn commande_plafonnee_valide() {
+        let base = CommandSpec::new(Program::Clamscan, &["-i", "-r", "--no-summary", "/home"]);
+        let capped = base.clone().under_cpu_cap(70);
+        assert_eq!(
+            capped.display(),
+            "systemd-run --scope --quiet -p CPUQuota=70% -- clamscan -i -r --no-summary /home"
+        );
+        assert!(validate(&capped).is_ok());
+        // Bornes : jamais 0 %, jamais au-delà du maximum.
+        assert!(validate(&base.clone().under_cpu_cap(0)).is_ok());
+        assert!(base.clone().under_cpu_cap(0).display().contains("CPUQuota=1%"));
+        assert!(base.under_cpu_cap(200).display().contains("CPUQuota=100%"));
+    }
+
     #[test]
     fn noms_de_programmes_clos() {
         for p in [
@@ -1067,6 +1243,7 @@ mod tests {
         ] {
             assert_eq!(Program::from_name(p.name()), Some(p));
         }
+        assert_eq!(Program::from_name("systemd-run"), Some(Program::SystemdRun));
         assert_eq!(Program::from_name("rm"), None);
         assert_eq!(Program::from_name("/bin/sh"), None);
         assert_eq!(Program::from_name("docker-compose"), None);

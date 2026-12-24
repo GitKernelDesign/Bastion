@@ -47,6 +47,10 @@ pub struct AppConfig {
     pub auto_refresh: bool,
     pub refresh_secs: u64,
     pub success_toasts: bool,
+    /// Plafonner l'analyse antivirus à 70 % de processeur (scope systemd).
+    /// `serde(default)` : une configuration antérieure reste lisible.
+    #[serde(default)]
+    pub scan_cpu_cap: bool,
     pub profiles: Vec<SshProfileDef>,
     pub known_hosts: Vec<KnownHost>,
     pub last_profile: Option<String>,
@@ -61,6 +65,7 @@ impl Default for AppConfig {
             auto_refresh: true,
             refresh_secs: 5,
             success_toasts: true,
+            scan_cpu_cap: false,
             profiles: Vec::new(),
             known_hosts: Vec::new(),
             last_profile: None,

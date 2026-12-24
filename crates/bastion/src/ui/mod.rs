@@ -976,6 +976,37 @@ pub(crate) mod tests {
         );
     }
 
+    /// Analyse en cours avec avancement en direct et plafond activé :
+    /// aucun débordement, aucun texte superposé, toutes tailles.
+    #[test]
+    fn avancement_d_analyse_tient_partout() {
+        use bastion_core::model::ScanProgress;
+        let mut problems = Vec::new();
+        for (w, h) in AUDIT_SIZES {
+            problems.extend(audit_screen(Screen::Antivirus, *w, *h, |app| {
+                app.cfg.scan_cpu_cap = true;
+                app.pending.insert(42, crate::app::Pending::ClamScan);
+                app.clam.scan_started = Some(std::time::Instant::now());
+                let mut live = ScanProgress::default();
+                for line in [
+                    "Scanning /home/benjamin/Téléchargements/archives/rapport-annuel-2026.pdf",
+                    "/home/benjamin/Téléchargements/archives/rapport-annuel-2026.pdf: OK",
+                    "Scanning /home/benjamin/Téléchargements/archives/photos/vacances.tar.gz",
+                    "/home/benjamin/Téléchargements/archives/photos/vacances.tar.gz: Eicar-Test-Signature FOUND",
+                ] {
+                    live.push_line(line);
+                }
+                app.clam.live = Some(live);
+            }));
+        }
+        assert!(
+            problems.is_empty(),
+            "{} défaut(s) :\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    }
+
     /// Les trois écrans dépendant d'un paquet proposent l'installation quand
     /// l'outil manque, et le bandeau tient dans la fenêtre.
     #[test]

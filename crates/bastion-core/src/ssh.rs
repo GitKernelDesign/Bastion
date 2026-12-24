@@ -18,7 +18,10 @@ use tokio::sync::Mutex as AsyncMutex;
 
 /// Méthode d'authentification. Les mots de passe vivent en mémoire pour la
 /// session uniquement (jamais persistés).
-#[derive(Debug, Clone)]
+///
+/// `Debug` est écrit à la main : un `{:?}` accidentel (journal, `dbg!`,
+/// message d'erreur) ne doit jamais recopier un secret en clair.
+#[derive(Clone)]
 pub enum SshAuth {
     Password(String),
     Key {
@@ -27,8 +30,26 @@ pub enum SshAuth {
     },
 }
 
+impl std::fmt::Debug for SshAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SshAuth::Password(_) => f.write_str("Password(•••)"),
+            SshAuth::Key { path, passphrase } => f
+                .debug_struct("Key")
+                .field("path", path)
+                .field(
+                    "passphrase",
+                    &if passphrase.is_some() { "•••" } else { "" },
+                )
+                .finish(),
+        }
+    }
+}
+
 /// Paramètres d'une connexion SSH.
-#[derive(Debug, Clone)]
+///
+/// `Debug` masque le mot de passe sudo, comme [`SshAuth`].
+#[derive(Clone)]
 pub struct SshParams {
     pub host: String,
     pub port: u16,
@@ -40,6 +61,23 @@ pub struct SshParams {
     pub use_sudo: bool,
     /// Mot de passe sudo (session uniquement), envoyé sur l'entrée standard.
     pub sudo_password: Option<String>,
+}
+
+impl std::fmt::Debug for SshParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshParams")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("auth", &self.auth)
+            .field("expected_fingerprint", &self.expected_fingerprint)
+            .field("use_sudo", &self.use_sudo)
+            .field(
+                "sudo_password",
+                &if self.sudo_password.is_some() { "•••" } else { "" },
+            )
+            .finish()
+    }
 }
 
 /// Résultat d'une tentative de connexion : un transport prêt, ou une
@@ -169,9 +207,15 @@ impl SshTransport {
     }
 }
 
-#[async_trait]
-impl Transport for SshTransport {
-    async fn exec(&self, spec: &CommandSpec) -> Result<ExecOutput, CoreError> {
+impl SshTransport {
+    /// Exécute la commande, en passant chaque ligne de sa sortie standard à
+    /// `sink` dès qu'elle est complète (les trames SSH coupent les lignes
+    /// n'importe où : on recompose avant de rendre la ligne).
+    async fn run(
+        &self,
+        spec: &CommandSpec,
+        sink: Option<crate::transport::LineSink<'_>>,
+    ) -> Result<ExecOutput, CoreError> {
         let cmd = self.wrap_sudo(&spec.to_shell());
 
         let handle = self.handle.lock().await;
@@ -205,12 +249,32 @@ impl Transport for SshTransport {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let mut code = 0i32;
+        // En flux, la sortie retenue est bornée et sans lignes d'avancement
+        // (voir `ScanOutput`) : une analyse de plusieurs millions de fichiers
+        // n'accumule pas des centaines de Mo pour rien.
+        let mut kept = crate::transport::ScanOutput::default();
+        // Ligne en cours de recomposition (trame partielle).
+        let mut partial: Vec<u8> = Vec::new();
 
         let read_all = async {
             loop {
                 match channel.wait().await {
                     Some(russh::ChannelMsg::Data { ref data }) => {
-                        stdout.extend_from_slice(data);
+                        if sink.is_none() {
+                            stdout.extend_from_slice(data);
+                        }
+                        if let Some(sink) = sink {
+                            partial.extend_from_slice(data);
+                            while let Some(pos) = partial.iter().position(|b| *b == b'\n') {
+                                let rest = partial.split_off(pos + 1);
+                                let line = String::from_utf8_lossy(&partial[..pos])
+                                    .trim_end_matches('\r')
+                                    .to_string();
+                                partial = rest;
+                                kept.push(&line);
+                                sink(&line);
+                            }
+                        }
                     }
                     Some(russh::ChannelMsg::ExtendedData { ref data, .. }) => {
                         stderr.extend_from_slice(data);
@@ -230,11 +294,39 @@ impl Transport for SshTransport {
             .await
             .map_err(|_| CoreError::Disconnected("délai dépassé pendant l'exécution".into()))?;
 
+        // Dernière ligne sans saut final.
+        if let Some(sink) = sink {
+            if !partial.is_empty() {
+                let line = String::from_utf8_lossy(&partial).trim_end().to_string();
+                kept.push(&line);
+                sink(&line);
+            }
+        }
+
         Ok(ExecOutput {
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stdout: if sink.is_some() {
+                kept.into_string()
+            } else {
+                String::from_utf8_lossy(&stdout).into_owned()
+            },
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
             code,
         })
+    }
+}
+
+#[async_trait]
+impl Transport for SshTransport {
+    async fn exec(&self, spec: &CommandSpec) -> Result<ExecOutput, CoreError> {
+        self.run(spec, None).await
+    }
+
+    async fn exec_stream(
+        &self,
+        spec: &CommandSpec,
+        sink: crate::transport::LineSink<'_>,
+    ) -> Result<ExecOutput, CoreError> {
+        self.run(spec, Some(sink)).await
     }
 
     async fn shutdown(&self) {
@@ -246,5 +338,35 @@ impl Transport for SshTransport {
 
     fn describe(&self) -> String {
         format!("SSH : {}@{}", self.params.user, self.params.host)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un `{:?}` accidentel ne doit jamais recopier un secret en clair.
+    #[test]
+    fn debug_ne_divulgue_aucun_secret() {
+        let params = SshParams {
+            host: "serveur".into(),
+            port: 22,
+            user: "alice".into(),
+            auth: SshAuth::Password("mot-de-passe-secret".into()),
+            expected_fingerprint: None,
+            use_sudo: true,
+            sudo_password: Some("sudo-secret".into()),
+        };
+        let texte = format!("{params:?}");
+        assert!(!texte.contains("mot-de-passe-secret"), "mot de passe SSH : {texte}");
+        assert!(!texte.contains("sudo-secret"), "mot de passe sudo : {texte}");
+        assert!(texte.contains("alice") && texte.contains("serveur"));
+
+        let cle = SshAuth::Key {
+            path: PathBuf::from("/home/alice/.ssh/id_ed25519"),
+            passphrase: Some("phrase-secrete".into()),
+        };
+        let texte = format!("{cle:?}");
+        assert!(!texte.contains("phrase-secrete"), "phrase de clé : {texte}");
     }
 }

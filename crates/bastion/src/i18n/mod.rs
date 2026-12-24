@@ -285,6 +285,12 @@ pub struct Tr {
     pub clam_browse_btn: &'static str,
     pub clam_scan_daemon_note: &'static str,
     /// Bandeau « client du démon absent » (paquet `clamdscan` non installé).
+    /// Analyse : fichier en cours et compteur de fichiers.
+    pub clam_live_file: &'static str,
+    pub clam_live_files: &'static str,
+    /// Plafond de processeur (case à cocher et note).
+    pub clam_cpu_cap: &'static str,
+    pub clam_cpu_cap_note: &'static str,
     pub clam_client_missing_title: &'static str,
     pub clam_client_missing_body: &'static str,
     pub clam_scan_found_title: &'static str,

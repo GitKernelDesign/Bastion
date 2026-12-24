@@ -41,6 +41,10 @@ fn parse_defaults(v: &str) -> Defaults {
         // Forme : « <policy> (<direction>) » ou « disabled (<direction>) »
         let Some(open) = part.find('(') else { continue };
         let Some(close) = part.find(')') else { continue };
+        // Sortie hostile : « ) » avant « ( » donnerait une plage invalide.
+        if close <= open + 1 {
+            continue;
+        }
         let value = part[..open].trim().to_ascii_lowercase();
         let dir = part[open + 1..close].trim().to_ascii_lowercase();
         let policy = Policy::from_ufw_name(&value);
@@ -422,6 +426,31 @@ pub async fn service_action(t: &dyn Transport, action: &str) -> Result<(), CoreE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sortie hostile : parenthèses inversées ou vides ne doivent pas faire
+    /// paniquer le parseur (elles viennent de la cible, pas de l'utilisateur).
+    #[test]
+    fn defauts_supportent_une_sortie_mal_formee() {
+        for brut in [
+            "deny ) (incoming",
+            "allow ()",
+            ")(",
+            "deny (incoming), allow (outgoing",
+            "deny",
+        ] {
+            let _ = parse_defaults(brut);
+        }
+        assert_eq!(
+            parse_defaults("deny ) (incoming").incoming,
+            None,
+            "plage invalide : ignorée, sans panique"
+        );
+        assert_eq!(
+            parse_defaults("deny (incoming)").incoming,
+            Some(Policy::Deny),
+            "la forme correcte reste interprétée"
+        );
+    }
 
     const VERBOSE_ACTIVE: &str = "\
 Status: active

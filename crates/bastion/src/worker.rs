@@ -3,7 +3,8 @@
 //! événements. Chaque commande exécutée est journalisée (transparence totale).
 
 use async_trait::async_trait;
-use bastion_core::op::{run_op, Op, OpResult};
+use bastion_core::model::ScanProgress;
+use bastion_core::op::{run_op, run_op_with, Op, OpResult};
 use bastion_core::local::LocalRoot;
 use bastion_core::ssh::{ConnectOutcome, SshParams, SshTransport};
 use crate::maintenance_local::{self, LocalPaths, LocalReport, LocalSizes, LocalTask};
@@ -51,6 +52,8 @@ pub enum Event {
     HostKeyChanged { old: String, new: String },
     Disconnected { reason: String },
     OpDone { id: u64, result: Result<OpResult, CoreError> },
+    /// Avancement d'une analyse ClamAV (fichier en cours, compteurs).
+    ScanProgress { id: u64, progress: ScanProgress },
     Log(LogEntry),
     ProbeLocalTools { ufw: Option<String>, fail2ban: Option<String> },
     /// Dossier choisi via le sélecteur natif (None si annulé).
@@ -118,10 +121,16 @@ struct LoggingTransport {
 /// ce qui rend les erreurs diagnostiquables a posteriori.
 pub(crate) fn journal_persist(entry: &LogEntry) {
     use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     let path = PATH.get_or_init(|| {
+        use std::os::unix::fs::PermissionsExt;
         let dir = crate::config::AppConfig::config_dir();
         std::fs::create_dir_all(&dir).ok()?;
+        // Le journal garde l'historique des commandes (IP bannies, commentaires
+        // de règles) : dossier et fichier fermés à tout autre compte, même si
+        // la configuration n'a pas encore été enregistrée.
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         Some(dir.join("journal.log"))
     });
     let Some(path) = path else { return };
@@ -144,7 +153,12 @@ pub(crate) fn journal_persist(entry: &LogEntry) {
         entry.command,
         entry.detail.replace(['\n', '\t'], " "),
     );
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+    {
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -153,24 +167,17 @@ pub(crate) fn journal_persist(entry: &LogEntry) {
 impl Transport for LoggingTransport {
     async fn exec(&self, spec: &bastion_core::exec::CommandSpec) -> Result<ExecOutput, CoreError> {
         let res = self.inner.exec(spec).await;
-        let entry = match &res {
-            Ok(o) => LogEntry {
-                at: SystemTime::now(),
-                command: spec.display(),
-                ok: o.success(),
-                code: o.code,
-                detail: tail(&o.stderr, 300),
-            },
-            Err(e) => LogEntry {
-                at: SystemTime::now(),
-                command: spec.display(),
-                ok: false,
-                code: -1,
-                detail: tail(&e.to_string(), 300),
-            },
-        };
-        journal_persist(&entry);
-        let _ = self.tx.send(Event::Log(entry));
+        journal(&self.tx, spec, &res);
+        res
+    }
+
+    async fn exec_stream(
+        &self,
+        spec: &bastion_core::exec::CommandSpec,
+        sink: bastion_core::transport::LineSink<'_>,
+    ) -> Result<ExecOutput, CoreError> {
+        let res = self.inner.exec_stream(spec, sink).await;
+        journal(&self.tx, spec, &res);
         res
     }
 
@@ -181,6 +188,33 @@ impl Transport for LoggingTransport {
     fn describe(&self) -> String {
         self.inner.describe()
     }
+}
+
+/// Journalise une commande exécutée : une entrée par commande, quel que
+/// soit le canal (direct ou en flux).
+fn journal(
+    tx: &std::sync::mpsc::Sender<Event>,
+    spec: &bastion_core::exec::CommandSpec,
+    res: &Result<ExecOutput, CoreError>,
+) {
+    let entry = match res {
+        Ok(o) => LogEntry {
+            at: SystemTime::now(),
+            command: spec.display(),
+            ok: o.success(),
+            code: o.code,
+            detail: tail(&o.stderr, 300),
+        },
+        Err(e) => LogEntry {
+            at: SystemTime::now(),
+            command: spec.display(),
+            ok: false,
+            code: -1,
+            detail: tail(&e.to_string(), 300),
+        },
+    };
+    journal_persist(&entry);
+    let _ = tx.send(Event::Log(entry));
 }
 
 fn tail(s: &str, max: usize) -> String {
@@ -268,7 +302,12 @@ async fn handle_job(transport: SharedTransport, tx: std::sync::mpsc::Sender<Even
                 });
                 return;
             };
-            let res = run_op(t.as_ref() as &dyn Transport, &op).await;
+            let res = if matches!(op, Op::ClamScan { .. }) {
+                let sink = progress_sink(tx.clone(), id);
+                run_op_with(t.as_ref() as &dyn Transport, &op, Some(&sink)).await
+            } else {
+                run_op(t.as_ref() as &dyn Transport, &op).await
+            };
             if let Err(e) = &res {
                 if e.is_connection_loss() {
                     let mut guard = transport.write().await;
@@ -323,6 +362,32 @@ async fn handle_job(transport: SharedTransport, tx: std::sync::mpsc::Sender<Even
             let ufw = probe_version(Path::new("/usr/sbin/ufw")).await;
             let f2b = probe_version(Path::new("/usr/bin/fail2ban-client")).await;
             let _ = tx.send(Event::ProbeLocalTools { ufw, fail2ban: f2b });
+        }
+    }
+}
+
+/// Cadence maximale des nouvelles d'avancement : une analyse peut annoncer
+/// des milliers de fichiers par seconde, l'interface n'en montre qu'un.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(120);
+
+/// Rappel d'avancement : agrège les lignes de l'outil et n'émet qu'à
+/// cadence raisonnable (ou immédiatement sur une menace).
+fn progress_sink(
+    tx: std::sync::mpsc::Sender<Event>,
+    id: u64,
+) -> impl Fn(&str) + Send + Sync {
+    let state = std::sync::Mutex::new((ScanProgress::default(), std::time::Instant::now()));
+    move |line: &str| {
+        let Ok(mut guard) = state.lock() else { return };
+        let (progress, last) = &mut *guard;
+        if !progress.push_line(line) {
+            return;
+        }
+        let threat = line.trim_end().ends_with("FOUND");
+        if threat || last.elapsed() >= PROGRESS_INTERVAL {
+            *last = std::time::Instant::now();
+            let snapshot = progress.clone();
+            let _ = tx.send(Event::ScanProgress { id, progress: snapshot });
         }
     }
 }

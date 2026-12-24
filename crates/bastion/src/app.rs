@@ -6,6 +6,7 @@ use crate::maintenance_local::{LocalSizes, LocalTask};
 use crate::toast::{ToastAction, Toasts};
 use crate::worker::{Job, LogEntry, WorkerHandle, Event};
 use bastion_core::install::{Service, Tool, ToolStatus};
+use bastion_core::model::ScanProgress;
 use bastion_core::jail::{self, PolicyValues};
 use bastion_core::maintenance::{JournalRetention, MaintDiag, MaintTask};
 use bastion_core::model::*;
@@ -323,6 +324,9 @@ pub struct ClamUi {
     /// autonome alors que le démon tourne. Réparable sans réinstaller le
     /// reste (paquet complémentaire de l'installation ClamAV).
     pub client_missing: bool,
+    /// Avancement de l'analyse en cours (fichier annoncé, compteurs),
+    /// remonté au fil de l'eau par le worker. `None` : aucune analyse.
+    pub live: Option<ScanProgress>,
     /// Début de l'analyse en cours (compteur de temps de l'écran).
     pub scan_started: Option<Instant>,
 }
@@ -340,6 +344,7 @@ impl Default for ClamUi {
             picking: false,
             last_scan: None,
             client_missing: false,
+            live: None,
             scan_started: None,
         }
     }
@@ -546,6 +551,11 @@ impl ToolsUi {
         self.get(service).version()
     }
 }
+
+/// Part de processeur laissée à une analyse plafonnée, en pour cent.
+/// `clamscan` n'utilise qu'un flux : 70 % d'un cœur, c'est 70 % de ce qu'il
+/// peut prendre, et 11 cœurs restent libres sur une machine à 12.
+pub const SCAN_CPU_CAP: u8 = 70;
 
 /// Nom d'affichage d'un service (marques : non traduites).
 pub fn service_label(service: Service) -> &'static str {
@@ -1107,6 +1117,11 @@ impl GuiApp {
                 self.tools = ToolsUi::default();
                 self.f2b.policy = None;
                 self.f2b.policy_at = None;
+                // Aucune opération en vol ne rendra plus de résultat : garder
+                // ses entrées figerait les indicateurs « en cours » et
+                // l'avancement d'analyse pour toujours.
+                self.pending.clear();
+                self.clam.live = None;
                 if initiated {
                     self.toasts.info(self.tr.toast_disconnected.to_string());
                 } else {
@@ -1116,6 +1131,13 @@ impl GuiApp {
             Event::OpDone { id, result } => {
                 if let Some(pending) = self.pending.remove(&id) {
                     self.apply_op_result(pending, result);
+                }
+            }
+            Event::ScanProgress { id, progress } => {
+                // Seules les analyses en cours sont suivies : une trame
+                // retardataire ne doit pas repeindre un écran au repos.
+                if matches!(self.pending.get(&id), Some(Pending::ClamScan)) {
+                    self.clam.live = Some(progress);
                 }
             }
             Event::Log(entry) => self.push_journal(entry),
@@ -1382,6 +1404,7 @@ impl GuiApp {
             }
             Pending::ClamScan => {
                 self.clam.scan_started = None;
+                self.clam.live = None;
                 if let OpResult::ClamScanResult(r) = res {
                     self.clam.last_scan = Some((r.infected.clone(), Instant::now()));
                     // Analyse demandée au démon mais faite en autonome : son
@@ -1528,6 +1551,7 @@ impl GuiApp {
     fn apply_op_err(&mut self, pending: Pending, e: bastion_core::CoreError) {
         if matches!(&pending, Pending::ClamScan) {
             self.clam.scan_started = None;
+            self.clam.live = None;
         }
         let msg = self.tr.localize_error(&e);
         if let Pending::Install(service) = &pending {
@@ -1839,6 +1863,64 @@ mod tests {
         app.maint_start_items(Vec::new());
         assert!(app.maint.queue.is_empty());
         assert!(app.maint.current.is_none());
+    }
+
+    /// L'avancement d'une analyse n'est affiché que pour l'analyse en cours,
+    /// et disparaît dès qu'elle se termine : aucune trame périmée ne doit
+    /// repeindre un écran au repos.
+    #[test]
+    fn avancement_seulement_pour_l_analyse_en_cours() {
+        let mut app = test_app();
+        app.phase = ConnPhase::Connected;
+        app.pending.insert(7, Pending::ClamScan);
+
+        let mut progress = ScanProgress::default();
+        assert!(progress.push_line("Scanning /tmp/a.txt"));
+        app.apply_event(crate::worker::Event::ScanProgress {
+            id: 7,
+            progress: progress.clone(),
+        });
+        assert_eq!(app.clam.live, Some(progress.clone()));
+
+        // Trame retardataire, l'analyse n'est plus en cours : ignorée.
+        app.pending.clear();
+        let mut autre = ScanProgress::default();
+        assert!(autre.push_line("Scanning /tmp/b.txt"));
+        app.apply_event(crate::worker::Event::ScanProgress {
+            id: 7,
+            progress: autre,
+        });
+        assert_eq!(app.clam.live, Some(progress), "état inchangé");
+
+        // Fin d'analyse : plus d'avancement affiché.
+        app.pending.insert(8, Pending::ClamScan);
+        app.clam.live = Some(ScanProgress::default());
+        app.apply_op_ok(
+            Pending::ClamScan,
+            bastion_core::op::OpResult::ClamScanResult(Box::default()),
+        );
+        assert_eq!(app.clam.live, None);
+    }
+
+    /// Une déconnexion ne laisse derrière elle ni opération « en cours » ni
+    /// avancement d'analyse : plus rien ne viendra les clore.
+    #[test]
+    fn deconnexion_vide_les_operations_en_cours() {
+        let mut app = test_app();
+        app.pending.insert(3, Pending::ClamScan);
+        app.pending.insert(4, Pending::Report);
+        let mut progress = ScanProgress::default();
+        assert!(progress.push_line("Scanning /tmp/a.txt"));
+        app.clam.live = Some(progress);
+        app.expect_disconnect = true;
+
+        app.apply_event(crate::worker::Event::Disconnected {
+            reason: "test".into(),
+        });
+
+        assert!(app.pending.is_empty(), "opérations en vol oubliées");
+        assert_eq!(app.clam.live, None, "avancement figé");
+        assert_eq!(app.phase, ConnPhase::Disconnected);
     }
 
     fn test_app() -> GuiApp {

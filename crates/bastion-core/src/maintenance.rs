@@ -184,6 +184,12 @@ impl MaintDiag {
         if self.running_kernel.is_none() {
             return Vec::new();
         }
+        // Aucun paquet reconnu comme le noyau courant (noyau maison, `uname -r`
+        // qui ne correspond à aucune entrée) : on ne propose rien, purger le
+        // noyau en cours rendrait la machine non amorçable.
+        if !self.kernels.iter().any(|k| k.running) {
+            return Vec::new();
+        }
         let mut candidates: Vec<&KernelEntry> = self.kernels.iter().filter(|k| !k.running).collect();
         if candidates.len() <= 1 {
             return Vec::new();
@@ -851,6 +857,50 @@ pub fn human_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Entrée de noyau pour les tests de purge.
+    fn noyau(version: &str, running: bool) -> KernelEntry {
+        KernelEntry {
+            version: version.into(),
+            image: format!("linux-image-{version}"),
+            headers: None,
+            running,
+        }
+    }
+
+    /// Aucun noyau installé n'est reconnu comme le noyau courant (`uname -r`
+    /// ne correspond à rien) : rien n'est proposé à la purge, sinon le noyau
+    /// en cours pourrait partir et la machine ne redémarrerait plus.
+    #[test]
+    fn purge_refusee_sans_noyau_courant_identifie() {
+        let diag = MaintDiag {
+            running_kernel: Some("6.12.0-maison".into()),
+            kernels: vec![noyau("6.1.0-1-amd64", false), noyau("6.0.0-1-amd64", false)],
+            ..Default::default()
+        };
+        assert!(diag.kernel_purge_plan().is_empty());
+        assert_eq!(diag.removable_kernels(), 0);
+    }
+
+    /// Le noyau courant identifié est conservé, les anciens sont proposés.
+    #[test]
+    fn purge_conserve_le_noyau_courant() {
+        let diag = MaintDiag {
+            running_kernel: Some("6.6.0".into()),
+            kernels: vec![
+                noyau("6.1.0", false),
+                noyau("6.5.0", false),
+                noyau("6.6.0", true),
+            ],
+            ..Default::default()
+        };
+        let plan = diag.kernel_purge_plan();
+        assert!(
+            !plan.iter().any(|p| p.contains("6.6.0")),
+            "noyau courant purgé : {plan:?}"
+        );
+        assert!(plan.iter().any(|p| p.contains("6.1.0")));
+    }
 
     #[test]
     fn du_et_df() {
