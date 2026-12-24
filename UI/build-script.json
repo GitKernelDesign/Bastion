@@ -339,8 +339,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône RULE",
-           "text": "",
+           "name": "Icône SHIELD",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -4039,8 +4039,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône RULE",
-           "text": "",
+           "name": "Icône SHIELD",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -8376,8 +8376,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône RULE",
-           "text": "",
+           "name": "Icône SHIELD",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -17614,8 +17614,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône RULE",
-           "text": "",
+           "name": "Icône SHIELD",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -24830,8 +24830,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône RULE",
-           "text": "",
+           "name": "Icône SHIELD",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -29963,8 +29963,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône RULE",
-           "text": "",
+           "name": "Icône SHIELD",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -38205,8 +38205,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône RULE",
-           "text": "",
+           "name": "Icône SHIELD",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -44837,8 +44837,8 @@
          "children": [
           {
            "type": "text",
-           "name": "Icône RULE",
-           "text": "",
+           "name": "Icône SHIELD",
+           "text": "",
            "props": {
             "fontFamily": "Material Icons",
             "fontWeight": 400,
@@ -47382,8 +47382,8 @@
              "children": [
               {
                "type": "text",
-               "name": "Icône RULE",
-               "text": "",
+               "name": "Icône SHIELD",
+               "text": "",
                "props": {
                 "fontFamily": "Material Icons",
                 "fontWeight": 400,
@@ -49269,8 +49269,8 @@
              "children": [
               {
                "type": "text",
-               "name": "Icône RULE",
-               "text": "",
+               "name": "Icône SHIELD",
+               "text": "",
                "props": {
                 "fontFamily": "Material Icons",
                 "fontWeight": 400,
